@@ -31,6 +31,26 @@ function resolved(file: string): string | null {
   return isLink(path) ? null : path;
 }
 
+function chunkText(update: any): string | undefined {
+  if (typeof update?.text === "string") return update.text;
+  if (typeof update?.content === "string") return update.content;
+  if (update?.content?.type === "text" && typeof update.content.text === "string") return update.content.text;
+  if (typeof update?.content?.text === "string") return update.content.text;
+  if (Array.isArray(update?.content)) {
+    const parts = update.content
+      .map((part: any) =>
+        typeof part === "string"
+          ? part
+          : part?.type === "text" && typeof part?.text === "string"
+            ? part.text
+            : part?.text,
+      )
+      .filter((t: any) => typeof t === "string");
+    if (parts.length > 0) return parts.join("");
+  }
+  return undefined;
+}
+
 export function permission(turn: Pick<Turn, "access" | "cwd">, params: any) {
   const tool = params.toolCall ?? {};
   const inside = (location: any) => {
@@ -59,6 +79,7 @@ export async function bridge(turn: Turn) {
   let session = "";
   let collecting = false;
   let text = "";
+  let thoughts = "";
   let message: string | undefined;
   let boundary = false;
   const send = (body: object) => child.stdin.write(JSON.stringify({ jsonrpc: "2.0", ...body }) + "\n");
@@ -81,14 +102,19 @@ export async function bridge(turn: Turn) {
 
   const onUpdate = (update: any) => {
     if (["tool_call", "tool_call_update"].includes(update.sessionUpdate)) toolCall(update);
-    if (update.sessionUpdate === "agent_message_chunk" && update.content?.type === "text") {
+    const chunk = chunkText(update);
+    if (update.sessionUpdate === "agent_message_chunk" && chunk !== undefined) {
       // An id says which message this is. Only with none does what came in between have to tell.
       if (update.messageId ? update.messageId !== message : boundary) text = "";
       message = update.messageId;
       boundary = false;
-      text += update.content.text;
+      text += chunk;
+    } else if (update.sessionUpdate === "agent_thought_chunk") {
+      const thought = chunk ?? chunkText(update.content);
+      if (thought) thoughts += thought;
+      boundary = true;
     } else if (
-      ["tool_call", "agent_thought_chunk", "user_message_chunk"].includes(update.sessionUpdate) ||
+      ["tool_call", "user_message_chunk"].includes(update.sessionUpdate) ||
       (update.sessionUpdate === "tool_call_update" && ["completed", "failed"].includes(update.status))
     ) {
       boundary = true;
@@ -165,6 +191,16 @@ export async function bridge(turn: Turn) {
     const prompt = [{ type: "text", text: turn.prompt }];
     const result = await rpc("session/prompt", { sessionId: session, prompt });
     if (result.stopReason !== "end_turn") throw new Error(`ACP 没有完成这一轮：${result.stopReason}`);
+    // Allow trailing message chunks / stdout flushes to arrive if text is temporarily empty.
+    if (!text.trim()) {
+      for (let i = 0; i < 10 && !text.trim(); i++) {
+        await new Promise((resolve) => setTimeout(resolve, 20));
+      }
+    }
+    // Fall back to thoughts if the agent only produced thoughts before end_turn.
+    if (!text.trim() && thoughts.trim()) {
+      text = thoughts;
+    }
     // end_turn with nothing said is not a turn that stopped early: an agent whose model refused answers this way, and the
     // old reason quoted "end_turn" back as if it had failed, leaving no cause to look for.
     if (!text.trim()) throw new Error("ACP 说这一轮结束了，但没有回文字");

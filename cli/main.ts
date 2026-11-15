@@ -67,6 +67,9 @@ const HELP = `Agent 自动化中台
                                     新建一把密钥（只显示这一次）
   agent-autoloop key list                有哪些密钥
   agent-autoloop key remove <种类> <名字>  立即收回一把密钥
+  agent-autoloop workbench [--port 3351]  启动流水线拓扑透视工作台（默认 3351 端口）
+  agent-autoloop scenario [list|import <名称>]
+                                    查看或导入标准业务场景包
   agent-autoloop add <git 地址>           安装插件，不自动更新
   agent-autoloop mcp                      用标准输入输出连接 MCP 客户端
   agent-autoloop join <中台地址> --worker <名字> --key <密钥> [--no-service]
@@ -121,6 +124,7 @@ const RESTORE_USAGE = `用法：agent-autoloop restore <目录> [--yes]
 
 /** What each command reads besides its own words, and how to use it. */
 const TAKES: Record<string, { flags: string[]; usage: string }> = {
+  workbench: { flags: ["port", "host"], usage: "用法：agent-autoloop workbench [--port 3351] [--host 127.0.0.1]" },
   add: { flags: [], usage: "用法：agent-autoloop add <git 地址>" },
   answer: { flags: ["text"], usage: "用法：agent-autoloop answer <卡片> [序号] [--text 别的想法]" },
   ask: {
@@ -933,6 +937,20 @@ const commands: Record<string, () => unknown> = {
   uninstall: async () => {
     const { uninstall } = await import("./uninstall.ts");
     await uninstall(flags(args).named.yes !== undefined, process.stdin.isTTY ? askAtTerminal : null);
+  },
+  scenario: async () => (await import("./scenario.ts")).scenarioCommand(args),
+  workbench: async () => {
+    const { serveWorkbench } = await import("../host/workbench.ts");
+    const { named } = flags(args);
+    const port = named.port ? Number(named.port) : 3351;
+    const host = typeof named.host === "string" ? named.host : "127.0.0.1";
+    const server = serveWorkbench(port, host);
+    server.on("listening", () => console.log(`工作台流向透视已就绪：http://${host}:${port}`));
+    server.on("error", (err) => {
+      console.error(`工作台启动失败：${err.message}`);
+      process.exit(1);
+    });
+    await new Promise(() => {});
   },
   service: () => service(args),
   help: () => console.log(HELP),

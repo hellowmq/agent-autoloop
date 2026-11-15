@@ -1,0 +1,19 @@
+{
+  "name": "displaydj-release",
+  "version": "1.0.0",
+  "description": "DisplayDJ 发版自动化：解包、签名校验、物理证据门禁与独立复核放行",
+  "agents": ["codex"],
+  "channels": ["desktop"],
+  "inputs": [
+    {
+      "source": "github",
+      "types": ["release.published"]
+    }
+  ],
+  "emits": [
+    {
+      "source": "displaydj",
+      "types": ["release.verified", "release.blocked"]
+    }
+  ]
+}

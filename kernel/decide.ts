@@ -20,6 +20,7 @@ import {
   workers,
 } from "./query.ts";
 import { cronOf, eventRule, ruleOf, SCHEDULE, typeMatches, type Rule, type Rules } from "./rules.ts";
+import { evaluateQuota, isTerminalBlock, type QuotaPolicy } from "./governance.ts";
 import {
   addUsage,
   ANSWER_BY,
@@ -371,10 +372,23 @@ function retryLater(draft: Draft, run: Row, result: Result) {
     stopRun(draft, run, "rule-gone", ...ruleGone(run.rule));
     return rejected;
   }
-  if (attempts >= MAX_ATTEMPTS) {
-    // Runs queued for this thread stay apart: they came in since, and get their own count and their own go.
-    const summary = `连续 ${MAX_ATTEMPTS} 次没跑成，不再自动重试`;
-    const words = `连续 ${MAX_ATTEMPTS} 次自动处理没跑完（卡在：${error}），不再自动重试。解决后重新触发这件事，它会从头开始。`;
+  if (isTerminalBlock(result)) {
+    const summary = `物理门禁拦截：${error}（终态已终止）`;
+    const words = `物理门禁拦截或触发终态阻断（卡在：${error}），不再自动重试。`;
+    put(draft, "runs", id, failure);
+    stopRun(draft, run, "stopped", summary, words);
+    return rejected;
+  }
+  const rule = ruleNamed(draft, run.rule);
+  const quotaPolicy = (rule as any)?.quota as QuotaPolicy | undefined;
+  const quota = evaluateQuota({ attempts, claimed_at: run.claimed_at }, quotaPolicy, draft.now);
+  if (!quota.allowed) {
+    const summary = quotaPolicy
+      ? (quota.reason ?? `触发配额熔断，不再自动重试`)
+      : `连续 ${MAX_ATTEMPTS} 次没跑成，不再自动重试`;
+    const words = quotaPolicy
+      ? `${summary}（卡在：${error}），不再自动重试。`
+      : `连续 ${MAX_ATTEMPTS} 次自动处理没跑完（卡在：${error}），不再自动重试。解决后重新触发这件事，它会从头开始。`;
     put(draft, "runs", id, failure);
     stopRun(draft, run, "stopped", summary, words);
     return rejected;

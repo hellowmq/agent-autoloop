@@ -1,0 +1,19 @@
+{
+  "name": "morning-brief",
+  "version": "1.0.0",
+  "description": "每日早报起草与复核流程：定时抓取三天内变更，起草简报并经由复核规则核验后推送到通知通道",
+  "agents": ["codex"],
+  "channels": ["desktop"],
+  "inputs": [
+    {
+      "type": "cron",
+      "cron": "0 8 * * *"
+    }
+  ],
+  "emits": [
+    {
+      "source": "brief",
+      "types": ["brief.drafted", "brief.reviewed"]
+    }
+  ]
+}

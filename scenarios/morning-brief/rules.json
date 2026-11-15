@@ -1,0 +1,39 @@
+{
+  "sources": {
+    "brief": { "name": "早报流转" }
+  },
+  "agents": {
+    "brief-drafter": {
+      "name": "早报起草器",
+      "worker": "mac-mini",
+      "use": "codex",
+      "access": "edit"
+    },
+    "brief-reviewer": {
+      "name": "早报复核器",
+      "worker": "mac-mini",
+      "use": "codex",
+      "access": "read"
+    }
+  },
+  "rules": [
+    {
+      "name": "早报起草",
+      "when": { "cron": "0 8 * * *" },
+      "to": "brief-drafter",
+      "cwd": "~/notes",
+      "skill": "morning-brief",
+      "emits": { "source": "brief", "types": ["brief.drafted"] },
+      "tell": "needed"
+    },
+    {
+      "name": "早报复核",
+      "when": { "source": "brief", "types": ["brief.drafted"] },
+      "to": "brief-reviewer",
+      "cwd": "~/notes",
+      "prompt": "复核早报内容的准确性与格式，若通过则发往通知通道。",
+      "emits": { "source": "brief", "types": ["brief.reviewed"] },
+      "tell": "always"
+    }
+  ]
+}

@@ -1,0 +1,39 @@
+{
+  "sources": {
+    "github": { "name": "GitHub Releases", "adapter": "github" },
+    "displaydj": { "name": "DisplayDJ 流水线" }
+  },
+  "agents": {
+    "release-verifier": {
+      "name": "发版解包与验签器",
+      "worker": "mac-mini",
+      "use": "codex",
+      "access": "edit"
+    },
+    "release-auditor": {
+      "name": "发版物理门禁复核器",
+      "worker": "mac-mini",
+      "use": "codex",
+      "access": "read"
+    }
+  },
+  "rules": [
+    {
+      "name": "发版解包与验签",
+      "when": { "source": "github", "types": ["release.published"] },
+      "to": "release-verifier",
+      "cwd": "~/code/displaydj",
+      "prompt": "解包最新 release 制品，运行 scripts/verify-bundle.sh 校验二进制签名与哈希；若无真机环境或签名异常则发出 release.blocked。",
+      "emits": { "source": "displaydj", "types": ["release.verified", "release.blocked"] },
+      "tell": "needed"
+    },
+    {
+      "name": "发版独立复核与放行",
+      "when": { "source": "displaydj", "types": ["release.verified"] },
+      "to": "release-auditor",
+      "cwd": "~/code/displaydj",
+      "prompt": "对已通过签名校验的 release 进行发布前独立复核并发送通知。",
+      "tell": "always"
+    }
+  ]
+}

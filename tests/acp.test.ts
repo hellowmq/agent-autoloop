@@ -544,3 +544,42 @@ test("over ACP, an agent with no command line says what's missing", async () => 
   } as const;
   await assert.rejects(bridge(turn), /ACP 要在 command 写启动命令/);
 });
+
+test("ACP preserves message text when chunks arrive with array content or string content", async () => {
+  const result = await launch(
+    "content-variants",
+    `on['session/prompt'] = (m) => {
+      send({ method: 'session/update', params: { sessionId: 'agent-session', update: { sessionUpdate: 'agent_message_chunk', content: [{ type: 'text', text: '你好' }] } } });
+      send({ method: 'session/update', params: { sessionId: 'agent-session', update: { sessionUpdate: 'agent_message_chunk', content: '世界' } } });
+      send({ id: m.id, result: { stopReason: 'end_turn' } });
+    };`,
+  );
+  assert.equal(result.code, 0, result.err);
+  assert.equal(acp.read(result.out, result.code, result.err).text, "你好世界");
+});
+
+test("ACP waits for delayed message chunk arriving right after session/prompt end_turn", async () => {
+  const result = await launch(
+    "delayed-text",
+    `on['session/prompt'] = (m) => {
+      send({ id: m.id, result: { stopReason: 'end_turn' } });
+      setTimeout(() => {
+        send({ method: 'session/update', params: { sessionId: 'agent-session', update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: '迟到的回复' } } } });
+      }, 30);
+    };`,
+  );
+  assert.equal(result.code, 0, result.err);
+  assert.equal(acp.read(result.out, result.code, result.err).text, "迟到的回复");
+});
+
+test("ACP falls back to thought stream when agent only produces thoughts before end_turn", async () => {
+  const result = await launch(
+    "thought-only",
+    `on['session/prompt'] = (m) => {
+      send({ method: 'session/update', params: { sessionId: 'agent-session', update: { sessionUpdate: 'agent_thought_chunk', content: { type: 'text', text: '已完成推理与分析' } } } });
+      send({ id: m.id, result: { stopReason: 'end_turn' } });
+    };`,
+  );
+  assert.equal(result.code, 0, result.err);
+  assert.equal(acp.read(result.out, result.code, result.err).text, "已完成推理与分析");
+});
