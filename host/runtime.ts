@@ -6,6 +6,7 @@ import { join } from "node:path";
 import { DatabaseSync, type SQLInputValue } from "node:sqlite";
 import { HOME, RULES_FILE } from "./home.ts";
 import { privateDirectory } from "./files.ts";
+import { governanceState } from "../kernel/governance.ts";
 import { skippedOf, stateOf as state, viewStatements } from "./state.ts";
 import { cardHash, digest, whose as keyHolder } from "../kernel/credentials.ts";
 import { decide } from "../kernel/decide.ts";
@@ -153,7 +154,11 @@ export function stateOf(now = Date.now(), before?: number) {
   db.exec("BEGIN");
   try {
     const latest = getView();
-    return { seq: latest.seq, ...state(now, before, query.configuration(latest), { all, view, unrouted }) };
+    return {
+      seq: latest.seq,
+      ...state(now, before, query.configuration(latest), { all, view, unrouted }),
+      ...governanceState(latest, query.configuration(latest)),
+    };
   } finally {
     db.exec("COMMIT");
   }

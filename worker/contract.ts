@@ -8,7 +8,7 @@ import { parseResult, type Result } from "../protocol/validate.ts";
 
 const FAILED = ["没跑成", "FAILED"];
 const NOTHING = ["没事可做", "NOTHING"];
-const RECEIPT_FIELDS = ["ask", "notice", "resolve", "later", "events"];
+const RECEIPT_FIELDS = ["ask", "notice", "resolve", "later", "events", "matter", "progress"];
 // A fence closes only on a line of its own. A JSON string can't hold a raw newline, so a ``` inside one, as in an issue
 // body carried in an event's detail, is never the end of the block.
 const BLOCK = /(?<=^|\n)[ \t]*```agent-autoloop[ \t]*\r?\n((?:[^\n]*\n)*?)[ \t]*```[ \t]*(?=\r?\n|$)/g;
@@ -63,13 +63,20 @@ export function promptFor(job: Job, contextFile: string) {
       : []),
     ...(context.timers.length ? ["这一轮有到期的复查（timers）：读它的 about，到原处核实。"] : []),
     "",
+    ...(job.context.matter
+      ? [
+          "本轮受统一事项预算约束，禁止自行派单、委托其他 Agent 或修改预算。",
+          "最后在 agent-autoloop 回执增加 matter: {status, summary, candidate?}。status 只能为 waiting_evidence、needs_attention、ready_for_review、awaiting_verification。",
+          "缺少新证据就 waiting_evidence；有新增补丁及必要验证才 ready_for_review，并用 candidate 给出成果及验证记录的位置；代码验证不代表真机验收。受阻后不交 events/later。",
+        ]
+      : []),
     "怎么结束这一轮：",
     `- 这些事要先征求决定：${askFirst.join("、")}。其余能自己处理的直接做完。定过的事不要再问。`,
     "- 不要停下来等回答。要问人就把问题写进回执、结束这一轮；回答来了会再派给你，接着这个会话。",
     "- 只有本人才能恢复的连接、登录或身份验证等阻塞：保留已完成的业务和未验收项，第一行写“待你处理：”加具体原因，" +
       "用 ask 说明需要本人做什么、恢复后怎么继续；about 写清只接着做剩余步骤，不重做已完成的业务。不把未验收说成已通过。",
     "- 同一阻塞已有 open 卡片时不重复提问；不用 later 定时重试，waiting 里同一阻塞已有的复查用 later 的 cancel 取消。",
-    "- 等自己的改动检查、合并或发布不算没跑成；等不到结果就用 later 约好下次核实。",
+    "- 等自己的改动检查、合并或发布时可以安排一次复查。复查或交接后仍要继续时，仅在有新增可核对成果时提交 progress（稳定的提交号、日志指纹或外部状态版本）；同一证据、改名、时间变化或新回执编号不算进展。",
     "",
     "最后一条消息的第一行写结论（一般只进记录；规则要求每轮都通知时会发给人）：",
     "- 可以自动重试的临时失败：写“没跑成：”加一句大白话原因，过几分钟会重派。要人决定或恢复的事不写“没跑成”。",

@@ -269,3 +269,7 @@ Start reading at `bin/agent-autoloop.ts` → `cli/main.ts`, then follow the feat
 </details>
 
 [MIT License](LICENSE)
+
+Connector switches, rate limits, and cross-agent matter budgets are persisted by the scheduler and managed through the owner API. Blocked matters require owner-submitted evidence to continue; a candidate authorizes one review. See [governance protocol](docs/protocol.md#连接控制与统一事项).
+
+Ordinary tasks stop after three consecutive failures, when follow-ups lack new evidence, or when their shared execution budget runs out. See [ordinary task safeguards](docs/protocol.md#普通任务的防空转).

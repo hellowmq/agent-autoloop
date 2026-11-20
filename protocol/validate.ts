@@ -33,6 +33,12 @@ export type Result = {
   resolve?: { card: number; reason: string }[];
   later?: Later[];
   events?: EventInput[];
+  progress?: string;
+  matter?: {
+    status: "waiting_evidence" | "ready_for_review" | "awaiting_verification" | "needs_attention";
+    summary: string;
+    candidate?: string;
+  };
 };
 export type Rejected = { card?: number; what?: string; reason: string };
 
@@ -158,7 +164,20 @@ export function parseResult(input: unknown): Result {
   }
   const result = { ...input } as Item;
   if (
-    !only(result, ["outcome", "summary", "error", "session", "usage", "ask", "notice", "resolve", "later", "events"])
+    !only(result, [
+      "outcome",
+      "summary",
+      "error",
+      "session",
+      "usage",
+      "ask",
+      "notice",
+      "resolve",
+      "later",
+      "events",
+      "matter",
+      "progress",
+    ])
   ) {
     throw new InputError("结果里有不认识的字段");
   }
@@ -167,6 +186,9 @@ export function parseResult(input: unknown): Result {
   }
   if (!optional(result.summary, 500) || !optional(result.error, 500) || !optional(result.session, 500)) {
     throw new InputError("summary、error、session 最多 500 字");
+  }
+  if (result.progress !== undefined && (!text(result.progress, 500) || !(result.progress as string).trim())) {
+    throw new InputError("progress 要是非空的证据引用，最多 500 字");
   }
   if (!validUsage(result.usage)) throw new InputError("usage 要是对象，里面要是有限的非负数字");
   if (!listOf(result.ask, 5, validAsk)) {
@@ -182,6 +204,27 @@ export function parseResult(input: unknown): Result {
   if (result.events !== undefined) {
     if (!items(result.events, 100)) throw new InputError("events 最多 100 项");
     result.events = result.events.map(parseEvent);
+  }
+  if (result.matter !== undefined) {
+    const m = result.matter as any;
+    if (
+      m?.candidate !== undefined &&
+      (typeof m.candidate !== "string" || !m.candidate.trim() || m.candidate.length > 2000)
+    )
+      throw new InputError("candidate 要是候选成果及验证记录的位置");
+    if (m?.status === "ready_for_review" && !m.candidate)
+      throw new InputError("可复核状态必须提交 candidate 成果及验证记录的位置");
+    if (
+      !isItem(m) ||
+      !only(m, ["status", "summary", "candidate"]) ||
+      !["waiting_evidence", "ready_for_review", "awaiting_verification", "needs_attention"].includes(
+        m.status as string,
+      ) ||
+      typeof m.summary !== "string" ||
+      !m.summary.trim() ||
+      m.summary.length > 1000
+    )
+      throw new InputError("事项回执需要合法 status 和 summary");
   }
   return result as Result;
 }

@@ -39,7 +39,8 @@ function hub() {
   };
   act("rules", rules);
   let events = 0;
-  const message = (subject = "#1") => act("ingest", "app", { id: `e${++events}`, type: "feedback.new", subject });
+  const message = (subject = "#1") =>
+    act("ingest", "app", { id: `e${++events}`, type: "feedback.new", subject, detail: `proof-${events}` });
   let claims = 0;
   const claim = () => act("claimNext", "w1", `c${++claims}`);
   /** A round from its event to its end, as far as what the next round sees. */
@@ -301,7 +302,7 @@ test("a round stopped for failing too often starts its thread over, as the card 
   const it = hub();
   it.round("S");
   it.message();
-  for (let attempt = 0; attempt < 10; attempt++) {
+  for (let attempt = 0; attempt < 3; attempt++) {
     it.pass(61);
     const job = it.claim();
     assert.equal(job.session, "S");

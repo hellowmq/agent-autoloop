@@ -1068,3 +1068,30 @@ for (const [what, script, why] of [
     assert.equal(groupGoing(pid), false, "and nothing of it is left");
   });
 }
+
+test("governed work does not start a receipt-repair model and obeys its absolute deadline", async () => {
+  const hub = fakeHub();
+  const wrong = said("governed-wrong", `session=governed\n本轮结束\n${FENCE}agent-autoloop\n{ bad\n${FENCE}\n`);
+  const marker = join(folder, "governed-starts");
+  hub.jobs.push({ ...job({ use: "scripted", command: [`echo once >> "${marker}"; cat "${wrong}"`] }), governed: true });
+  const w = worker(hub);
+  await until(w, () => hub.results.length === 1);
+  assert.equal(readFileSync(marker, "utf8"), "once\n");
+  let clock = Date.now();
+  hub.jobs.push({
+    ...job({ command: ["/bin/sh", "-c", "sleep 30"], timeout: 10 }),
+    governed: true,
+    deadline: clock + 1000,
+  });
+  const bounded = worker(hub, { now: () => clock });
+  await until(bounded, () => bounded.entries().length > 0);
+  clock += 2000;
+  await until(
+    bounded,
+    () => hub.results.length === 2,
+    () => {
+      clock += 1000;
+    },
+  );
+  assert.equal(hub.results[1].outcome, "failed");
+});

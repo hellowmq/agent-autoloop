@@ -41,11 +41,11 @@ const notParallel = () => {
   return next;
 };
 
-/** Fails a run three times, so it's told the owner it will try again, and leaves it queued for the fourth. */
-function failedThreeTimes(it: ReturnType<typeof hub>) {
+/** Fails a run twice, so it's told the owner it will try again, and leaves it queued for the third. */
+function failedTwice(it: ReturnType<typeof hub>) {
   it.act("ingest", "app", feedback);
   let id = 0;
-  for (let attempt = 0; attempt < 3; attempt++) {
+  for (let attempt = 0; attempt < 2; attempt++) {
     it.pass(61);
     const job = it.act("claimNext", "w1", `claim-${attempt}`);
     id = job.run;
@@ -79,7 +79,7 @@ test("a failure handed in with no stop asked for still tries again", () => {
 
 test("stopping a run waiting to try again closes the card that says it will", () => {
   const it = hub();
-  const id = failedThreeTimes(it);
+  const id = failedTwice(it);
   assert.equal(failing(it, id)?.state, "open");
   it.act("cancel", id);
   assert.equal(it.run(id).state, "cancelled");
@@ -89,7 +89,7 @@ test("stopping a run waiting to try again closes the card that says it will", ()
 
 test("a run with that card, stopped while it's going, closes the card when it has stopped", () => {
   const it = hub();
-  const id = failedThreeTimes(it);
+  const id = failedTwice(it);
   it.pass(61);
   const job = it.act("claimNext", "w1", "last");
   assert.equal(job.run, id);

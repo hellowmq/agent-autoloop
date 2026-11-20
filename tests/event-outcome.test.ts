@@ -149,13 +149,13 @@ test("a run that ends without being done still reads as ended", async () => {
 
   const failing = send("app", "f:6", "#6");
   let now = Date.now();
-  for (let tries = 0; tries < 10; tries++) {
+  for (let tries = 0; tries < 3; tries++) {
     const next = take(now);
     hub.finish(next.run, next.token, { outcome: "failed", error: "登录过期" }, now);
     now += 2 * 3600_000;
   }
   const givenUp = (await outcome(failing.event)).json.runs[0];
-  assert.deepEqual([givenUp.state, givenUp.attempts, givenUp.error], ["cancelled", 10, "登录过期"]);
+  assert.deepEqual([givenUp.state, givenUp.attempts, givenUp.error], ["cancelled", 3, "登录过期"]);
   assert.match(givenUp.summary, /不再自动重试/);
   assert.ok(givenUp.finishedAt);
 

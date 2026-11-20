@@ -32,13 +32,14 @@ import { render } from "../plugins/feishu/channel.ts";
 import { formatWhy } from "../cli/why.ts";
 
 setup("cards");
-const { ingest } = await import("./hub.ts");
+const { ingest, fixtureClear } = await import("./hub.ts");
 const { cancel, claimNext, execute, finish, heartbeat, started, sweep, why } = await import("./hub.ts");
 const { answer, resolve, nextCard, delivered, failed, tell, cardByToken, getView } = await import("./hub.ts");
 const { AuthError, InputError, NotFound } = await import("../kernel/errors.ts");
 const { all, one, run } = await import("./storage.ts");
 
 const clean = () => {
+  fixtureClear("loops");
   for (const table of ["run_events", "runs", "events", "seen", "cards", "deliveries", "timers"])
     run(`DELETE FROM ${table}`);
 };
@@ -685,7 +686,7 @@ test("receipt FYIs arrive as grey closed cards; ordinary notices and questions s
   );
 });
 
-test("a run that keeps failing says its FYI once, and the third failure in a row is still told", () => {
+test("a run that keeps failing says its FYI once, and the final stop is still told", () => {
   clean();
   ingest("app", note(1), at(0));
   for (let attempt = 0; attempt < 3; attempt++) {
@@ -699,7 +700,7 @@ test("a run that keeps failing says its FYI once, and the third failure in a row
   }
   const cards = all<{ key: string; state: string }>("SELECT key, state FROM cards ORDER BY id");
   assert.equal(cards.filter((card) => card.key.endsWith(":retry")).length, 1);
-  assert.equal(cards.filter((card) => card.key.endsWith(":failing") && card.state === "open").length, 1);
+  assert.equal(cards.filter((card) => card.key.endsWith(":stopped") && card.state === "open").length, 1);
 });
 
 test("why shows receipt FYIs while keeping hub end notices and empty closures hidden", () => {

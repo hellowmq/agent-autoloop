@@ -5,6 +5,7 @@ import { AuthError, Conflict, InputError, NotFound } from "./errors.ts";
 import { iso, type Row, type View } from "./evolve.ts";
 import { agentsOf, cancels, cardView, configuration, eventOutcome } from "./query.ts";
 import { eventRule, ruleOf } from "./rules.ts";
+import { governanceState } from "./governance.ts";
 import { isAsk } from "../protocol/validate.ts";
 
 export type Services = {
@@ -326,6 +327,35 @@ async function route(call: Call): Promise<Response> {
   if (method === "POST" && card) return cardAction(call, Number(card[1]), card[2]);
   const ruleControl = /^\/v1\/rules\/([^/]+)\/(pause|resume|run|replay)$/.exec(path);
   if (method === "POST" && ruleControl) return control(call, ruleControl[1], ruleControl[2]);
+  if (method === "GET" && path === "/v1/governance") {
+    requireKey(call, "owner");
+    return json(governanceState(services.view(), configuration(services.view())));
+  }
+  const connectionControl = /^\/v1\/connections\/(source|agent|channel|pool|global)\/([^/]+)$/.exec(path);
+  if (method === "POST" && connectionControl) {
+    requireKey(call, "owner");
+    return json(
+      act(
+        call,
+        "setConnection",
+        connectionControl[1],
+        decodeURIComponent(connectionControl[2]),
+        await readJson(request),
+      ),
+    );
+  }
+  const matterControl = /^\/v1\/matters\/([^/]+)(?:\/(wake|recover))?$/.exec(path);
+  if (method === "POST" && matterControl) {
+    requireKey(call, "owner");
+    return json(
+      act(
+        call,
+        matterControl[2] === "recover" ? "recoverMatter" : matterControl[2] ? "wakeMatter" : "setMatter",
+        decodeURIComponent(matterControl[1]),
+        await readJson(request),
+      ),
+    );
+  }
   if (method === "GET" && path === "/v1/state") return state(call);
   if (method === "GET" && path === "/v1/stream") return stream(call);
   return json({ error: "没有这个地址" }, 404);

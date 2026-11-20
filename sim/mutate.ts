@@ -7,11 +7,11 @@ import { join } from "node:path";
 const edits: [string, string, string, string][] = [
   ["event-duplicate", "decide.ts", "if (existing) {", "if (false && existing) {"],
   ["source-boundary", "decide.ts", "rule.when.source === source", "true"],
-  ["parallel-lane", "decide.ts", 'id, rule.parallel ? event.subject : "")', 'id, "")'],
+  ["parallel-lane", "decide.ts", 'id, rule.parallel ? event.subject : "", null, follow)', 'id, "", null, follow)'],
   ["session-in-use", "decide.ts", "going.some((other) => (other.session ?? other.resume) === session)", "false"],
   ["resume-after-stop", "decide.ts", 'last?.state !== "cancelled" && ', ""],
-  ["group-capacity", "decide.ts", "claimed.filter((other) => other.grp === run.grp).length <", "0 <"],
-  ["lane-exclusion", "decide.ts", "!claimed.some((other) => other.grp === run.grp && other.lane === run.lane)", "true"],
+  ["group-capacity", "decide.ts", "claimed.filter((other) => other.grp === run.grp).length >=", "0 >="],
+  ["lane-exclusion", "decide.ts", "claimed.some((other) => other.grp === run.grp && other.lane === run.lane)", "false"],
   ["worker-boundary", "decide.ts", "!agents.includes(rule.to)", "false"],
   ["retry-delay", "decide.ts", "5 * MINUTE * 2 ** (attempts - 1)", "0 * MINUTE * 2 ** (attempts - 1)"],
   [
@@ -28,8 +28,8 @@ const edits: [string, string, string, string][] = [
   [
     "answer-wakeup",
     "decide.ts",
-    "if (rule) enqueue(draft, rule, eventId, card.lane,",
-    "if (false) enqueue(draft, rule, eventId, card.lane,",
+    "if (rule) {\n    const parent = card.run_id",
+    "if (false) {\n    const parent = card.run_id",
   ],
   ["quiet-delivery", "decide.ts", "if (card.quiet ||", "if (false ||"],
   ["delivery-lease", "decide.ts", "not_before: iso(now + MINUTE)", "not_before: iso(now)"],

@@ -21,7 +21,7 @@ import { test } from "node:test";
 import { at, setup } from "./helpers.ts";
 
 setup("runs");
-const { ingest } = await import("./hub.ts");
+const { ingest, fixtureClear } = await import("./hub.ts");
 const { claimNext, heartbeat, finish, started, sweep, cancel, cancels } = await import("./hub.ts");
 const { AuthError, Conflict, InputError, NotFound } = await import("../kernel/errors.ts");
 const { all, one, run } = await import("./storage.ts");
@@ -39,6 +39,7 @@ const told = () =>
     "SELECT key, title, text, state FROM cards ORDER BY id",
   );
 const clean = () => {
+  fixtureClear("loops");
   for (const table of ["run_events", "runs", "events", "seen", "cards", "deliveries", "timers"])
     run(`DELETE FROM ${table}`);
 };
@@ -246,7 +247,7 @@ test("a subject's events join its waiting run, and wait while it runs; other sub
   );
 });
 
-test("a failed run comes back later with what came in meanwhile, in its own session, and the third failure in a row is told once", () => {
+test("a failed run comes back later with what came in meanwhile, in its own session, and fresh source evidence resets the failure streak", () => {
   clean();
   ingest("app", note(1), at(0));
   let job = claim("w1", at(0))!;
@@ -280,57 +281,52 @@ test("a failed run comes back later with what came in meanwhile, in its own sess
   job = claim("w1", at(18))!;
   assert.deepEqual(told(), []);
   finish(job.run, job.token, { outcome: "failed", error: "没加载出工具" }, at(19));
-  assert.equal(told().length, 1);
-  assert.match(told()[0].text, /连续 3 次自动处理没跑完（卡在：没加载出工具），10:39 会自动再试/);
+  assert.match(told()[0].text, /连续 2 次.*会再试一次/, "the merged source update interrupted the failure streak");
   job = claim("w1", at(39))!;
-  finish(job.run, job.token, { outcome: "failed", error: "还是不行" }, at(40));
-  assert.equal(told().length, 1);
-  assert.equal(claim("w1", at(79)), null, "and so on, doubling");
-  job = claim("w1", at(80))!;
-  finish(job.run, job.token, { outcome: "done", summary: "好了" }, at(81));
-  assert.equal(told()[0].state, "closed", "once it has worked the failing card closes by itself");
+  finish(job.run, job.token, { outcome: "done", summary: "好了" }, at(40));
+  assert.ok(!told().some((card) => card.state === "open"));
 });
 
-test("after ten failures in a row a run stops, tells the owner once, and newer events still get done", () => {
+test("after three failures in a row a run stops, tells the owner once, and newer events still get done", () => {
   clean();
   ingest("app", note(1), at(0));
-  const step = 100;
+  const step = 15;
   let job = claim("w1", at(0))!;
   const { run: id } = job;
-  for (let failure = 1; failure < 10; failure++) {
-    finish(id, job.token, { outcome: "failed", error: "没登录" }, at(failure * step));
+  for (let failure = 1; failure < 3; failure++) {
+    finish(id, job.token, { outcome: "failed", error: "没登录" }, at((failure - 1) * step + 1));
     assert.equal(state(id), "queued", `still retrying after failure ${failure}`);
-    job = claim("w1", at((failure + 1) * step - 1))!;
+    job = claim("w1", at(failure * step))!;
     assert.equal(job.run, id);
   }
-  ingest("app", note(1, "followup"), at(10 * step - 2));
-  finish(id, job.token, { outcome: "failed", error: "没登录。" }, at(10 * step));
+  ingest("app", note(1, "followup"), at(2 * step + 0.1));
+  finish(id, job.token, { outcome: "failed", error: "没登录。" }, at(2 * step + 1));
   assert.equal(state(id), "cancelled");
   const stopped = one<{ attempts: number; error: string; summary: string; finished_at: string }>(
     "SELECT attempts, error, summary, finished_at FROM runs WHERE id = ?",
     [id],
   )!;
-  assert.equal(stopped.attempts, 10);
+  assert.equal(stopped.attempts, 3);
   assert.equal(stopped.error, "没登录");
-  assert.match(stopped.summary, /连续 10 次没跑成/);
+  assert.match(stopped.summary, /连续 3 次没跑成/);
   assert.ok(stopped.finished_at);
   const open = told().filter((card) => card.state === "open");
   assert.deepEqual(
     open.map((card) => card.key),
     [`run:${id}:stopped`],
-    "the third-failure card has been replaced by this one",
+    "the owner gets only the final stop card",
   );
-  assert.match(open[0].text, /连续 10 次.*卡在：没登录.*不再自动重试/);
+  assert.match(open[0].text, /连续 3 次.*卡在：没登录.*不再自动重试/);
 
-  const next = claim("w1", at(10 * step + 1))!;
+  const next = claim("w1", at(2 * step + 2))!;
   assert.notEqual(next.run, id, "what came in meanwhile is its own run, with a clean count");
   assert.equal(next.attempt, 1);
   assert.deepEqual(
     next.context.events.map((event) => event.type),
     ["feedback.followup"],
   );
-  finish(next.run, next.token, { outcome: "done", summary: "好了" }, at(10 * step + 2));
-  assert.equal(claim("w1", at(100 * step)), null, "nothing is left to run again by itself");
+  finish(next.run, next.token, { outcome: "done", summary: "好了" }, at(2 * step + 3));
+  assert.equal(claim("w1", at(10 * step)), null, "nothing is left to run again by itself");
 });
 
 test("the owner is told what the rule says: needed only with a card, always every time, never only what blocks work", () => {
@@ -446,7 +442,7 @@ test("a failed run's receipt tells the owner but changes nothing else: it will r
     receipt.rejected.map((r) => r.reason),
     ["没跑成的一轮只能发通知", "没跑成的一轮只能发通知", "没跑成的一轮只能发通知"],
   );
-  // The same notice when it fails again isn't told again; a new one is. And a failure with its own notice isn't also told as a failure.
+  // The same notice when it fails again isn't told again; a new one is. A final stop card records why automatic retries ended.
   for (const n of [1, 2]) {
     job = claim("w1", at(70 * n))!;
     assert.equal(job.run, seen);
@@ -466,7 +462,7 @@ test("a failed run's receipt tells the owner but changes nothing else: it will r
   }
   assert.deepEqual(
     told().map((m) => m.title),
-    ["要你批准", "还要"],
+    ["要你批准", "还要", "意见"],
   );
 });
 

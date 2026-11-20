@@ -118,3 +118,7 @@ agent-autoloop uninstall
 - [安全边界](SECURITY.md)：密钥、执行权限和交付审查。
 
 Windows 开发检查用 `npm run test:windows` 与 `node scripts/install-smoke-windows.ts`。Linux/macOS 用 `npm run test:quick`（改了 `kernel/`、`protocol/`、`sim/` 时用 `npm test`）、`npm run typecheck`、`npm run format:check`，完整故障检查和性能实测用 `npm run test:nightly`。备份和恢复见[配置手册](skills/agent-autoloop/SKILL.md#日志与恢复)。`master.key` 坏了中台会拒绝启动：从备份恢复；没有备份就删掉它，重启会生成新的，已发出的卡片链接和正在跑的轮次会失效。
+
+启用连接额度或统一事项前，先升级中台和接单程序；外部 worker 必须支持 Job.governed 与绝对 deadline。现有插件无须改动，控制默认不设限。本人工作台调用 /v1/governance 和 /v1/connections；凭据留在本机服务端。停用连接不卸载插件，也不取消已运行的任务。
+
+普通任务的防空转默认生效。中台与外置接单程序一起升级，以执行已有的绝对截止时间和单次启动约束。

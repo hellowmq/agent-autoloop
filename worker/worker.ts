@@ -215,6 +215,7 @@ export function createWorker({
 
   /** Starts a turn of the agent: a process that outlives this one, leaving its output and exit code in files. */
   function launch(entry: Entry, adapter: Adapter, prompt: string) {
+    if (entry.job.deadline && now() >= entry.job.deadline) throw new Error("调度执行时限已用完");
     entry.turn += 1;
     entry.launchedAt = now();
     entry.usageBaseline = entry.resume ? loadUsage(entry.job.agent.use, entry.resume) : undefined;
@@ -389,7 +390,7 @@ export function createWorker({
       if (entry.repairs) return discardReceipt(entry, adapter, error);
       // The conversation may not be there to go on in, or something else has it open: this go carries on in a new one.
       // Not once the turn has started: a new one would do its work again. The hub tries again later, in this one.
-      if (entry.resume && !entry.triedFresh && entry.repairs === 0 && !seen.started) {
+      if (!entry.job.governed && entry.resume && !entry.triedFresh && entry.repairs === 0 && !seen.started) {
         log(`run ${entry.run}: couldn't go on in ${entry.resume} (${error}); starting a new session`);
         entry.triedFresh = true;
         entry.resume = null;
@@ -407,7 +408,7 @@ export function createWorker({
     if (entry.repairs && !problem && result.outcome === "failed") return discardReceipt(entry, adapter, result.error!);
     if (!problem) return endWith(entry, result);
     // Its work is done and only the receipt is wrong: it writes the receipt again, and does nothing again.
-    if (entry.repairs < REPAIRS && seen.session) {
+    if (!entry.job.governed && entry.repairs < REPAIRS && seen.session) {
       log(`run ${entry.run}: receipt not readable (${problem}); asking again`);
       entry.repairs += 1;
       entry.resume = seen.session;
@@ -491,7 +492,8 @@ export function createWorker({
     }
     const moment = now();
     const limit = (entry.job.agent.timeout ?? TIMEOUT_MINUTES) * 60_000;
-    if (moment - (entry.launchedAt ?? moment) > limit) return stop(entry, "timeout");
+    if ((entry.job.deadline && moment >= entry.job.deadline) || moment - (entry.launchedAt ?? moment) > limit)
+      return stop(entry, "timeout");
     if (seen.finished) {
       // Its turn is over but it hasn't gone: whatever it's stuck on, the answer is already there.
       if (!entry.finishedAt) {

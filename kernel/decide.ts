@@ -20,7 +20,6 @@ import {
   workers,
 } from "./query.ts";
 import { cronOf, eventRule, ruleOf, SCHEDULE, typeMatches, type Rule, type Rules } from "./rules.ts";
-import { evaluateQuota, isTerminalBlock, type QuotaPolicy } from "./governance.ts";
 import {
   addUsage,
   ANSWER_BY,
@@ -34,6 +33,23 @@ import {
   type Result,
 } from "../protocol/validate.ts";
 
+import {
+  connection,
+  connectionReason,
+  consume,
+  sourceReason,
+  admissionReason,
+  reserve,
+  settle,
+  setConnection,
+  setMatter,
+  releaseQueuedMatter,
+  evaluateQuota,
+  isTerminalBlock,
+  type QuotaPolicy,
+  matterFor,
+} from "./governance.ts";
+
 export type Input = { type: string; args: any[] };
 
 /** Minutes after the first try that a card is sent to a channel again. */
@@ -43,7 +59,12 @@ const RESEND_WINDOW = 57 * MINUTE;
 /** How long a chain of events causing events can get before it stops being dispatched. */
 const MAX_HOPS = 8;
 /** Failures in a row after which a run stops being retried: each try spends the owner's real tokens. */
-const MAX_ATTEMPTS = 10;
+const MAX_ATTEMPTS = 3;
+const LOOP_FAILURES = `连续 ${MAX_ATTEMPTS} 次没跑成，不再自动重试`;
+const LOOP_STARTS = 10;
+const LOOP_MS = 60 * MINUTE;
+const LOOP_BUDGET = "任务累计预算已用完，不再自动续跑";
+const LOOP_STALLED = "没有新的证据或进展，已停止自动续跑";
 const NOT_TRYING = { tries: 0, first_try_at: null, not_before: null };
 const NOT_DELIVERED: Row = { version: 0, ref: null, ...NOT_TRYING, error: null, given_up: 0 };
 
@@ -180,13 +201,144 @@ function createCard(draft: Draft, spec: Row) {
 const notify = (draft: Draft, key: string, title: string, text: string, extra: Row = {}) =>
   createCard(draft, { key, kind: "notice", title, text, ...extra });
 
-/** A queued run of this rule and thread takes the event, so what comes in while it waits is handled together. */
-function enqueue(draft: Draft, rule: Rule, event: number, lane: string, resume?: string | null) {
+type Continuation = { root?: number; automatic?: boolean };
+
+function loopOf(draft: Draft, run: Row) {
+  return draft.view.get("loops", run.loop_root ?? run.id);
+}
+
+function evidenceKeys(rule: string, source: string, event: Row) {
+  const scope = JSON.stringify([rule, source, event.subject]);
+  return {
+    scope: event.subject ? `budget:${digest(scope)}` : null,
+    proof: `proof:${digest(JSON.stringify([scope, event.type, event.summary, event.detail, event.link]))}`,
+  };
+}
+
+const scheduleEvidence = { type: "schedule.tick", subject: "", summary: "", detail: "", link: "" };
+const isInput = (event: Row) =>
+  event.source_data || event.sent || (event.type === scheduleEvidence.type && event.source === SCHEDULE);
+
+function stoppedEvidence(draft: Draft, rule: string, source: string, event: Row): string | null {
+  const { scope, proof } = evidenceKeys(rule, source, event);
+  return ((scope ? draft.view.get("loops", scope) : undefined) ?? draft.view.get("loops", proof))?.reason ?? null;
+}
+
+function freshEvidence(rule: string, event: Row, seen: Row[]) {
+  if (!event.source_data && !event.sent) return false;
+  const { proof } = evidenceKeys(rule, event.source, event);
+  return !seen.some((previous) => evidenceKeys(rule, previous.source, previous).proof === proof);
+}
+
+function reserveLoop(draft: Draft, run: Row) {
+  if (run.matter_id) return;
+  const loop = loopOf(draft, run);
+  const id = loop?.id ?? run.id;
+  const allowance = Math.min(LOOP_MS - (loop?.ms ?? 0), (run.deadline ?? Infinity) - draft.now);
+  put(draft, "loops", id, {
+    id,
+    starts: (loop?.starts ?? run.attempts) + 1,
+    ms: loop?.ms ?? 0,
+    active: run.id,
+    failures: run.fresh_input ? 0 : (loop?.failures ?? run.attempts),
+  });
+  put(draft, "runs", run.id, { loop_root: id, fresh_input: false, governed: true, deadline: draft.now + allowance });
+}
+
+function haltLoop(draft: Draft, loop: Row, reason: string) {
+  put(draft, "loops", loop.id, { halt: reason });
+  for (const run of rows(draft.view, "runs", { state: "queued", loop_root: loop.id })) {
+    put(draft, "runs", run.id, { state: "cancelled", finished_at: draft.at, summary: reason, blocked: null });
+    closeStopped(draft, run.id, reason);
+  }
+  for (const timer of rows(draft.view, "timers", { event_id: null, loop_root: loop.id })) {
+    set(draft, "timers", timer.id, null);
+  }
+  const root = draft.view.get("runs", loop.id)!;
+  for (const event of eventsOf(draft.view, root.id).filter(isInput)) {
+    const { scope, proof } = evidenceKeys(root.rule, event.source, event);
+    const key = reason === LOOP_BUDGET && scope ? scope : proof;
+    put(draft, "loops", key, { id: key, reason, root: loop.id });
+  }
+}
+
+function configuredFailureStop(draft: Draft, run: Row, result: Result) {
+  if (result.outcome !== "failed" || run.cancel_at) return null;
+  if (isTerminalBlock(result)) {
+    const error = (result.error ?? "").trim().replace(/[。.]+$/, "") || "没说原因";
+    return `物理门禁拦截：${error}（终态已终止）`;
+  }
+  const rule = ruleNamed(draft, run.rule) as (Rule & { quota?: QuotaPolicy }) | undefined;
+  if (!rule?.quota) return null;
+  const quota = evaluateQuota({ attempts: run.attempts + 1, claimed_at: run.claimed_at }, rule.quota, draft.now);
+  return quota.allowed ? null : (quota.reason ?? "触发配额熔断，不再自动重试");
+}
+
+function settleLoop(draft: Draft, run: Row, result: Result) {
+  if (run.matter_id) return null;
+  const configuredStop = configuredFailureStop(draft, run, result);
+  if (!run.loop_root) return configuredStop;
+  const loop = loopOf(draft, run)!;
+  const elapsed = Math.max(0, draft.now - Date.parse(run.claimed_at));
+  const progress = result.outcome === "done" && result.progress ? digest(result.progress.trim()) : null;
+  const known: string[] = loop.progress ?? [];
+  const freshProgress = progress !== null && !known.includes(progress);
+  const updated = put(draft, "loops", loop.id, {
+    active: null,
+    ms: loop.ms + elapsed,
+    failures: result.outcome === "failed" ? loop.failures + 1 : 0,
+    progress: freshProgress ? [...known, progress] : known,
+  });
+  const automatic = run.loop_auto && (result.outcome === "done" || result.outcome === "nothing");
+  const more =
+    result.later?.some((item) => !item.cancel) ||
+    result.events?.length ||
+    (!freshProgress &&
+      automatic &&
+      (rows(draft.view, "timers", { event_id: null, loop_root: loop.id }, 1).length ||
+        rows(draft.view, "runs", { state: "queued", loop_root: loop.id }, 1).length));
+  const reason =
+    updated.starts >= LOOP_STARTS || updated.ms >= LOOP_MS
+      ? LOOP_BUDGET
+      : (configuredStop ??
+        (updated.failures >= MAX_ATTEMPTS ? LOOP_FAILURES : automatic && !freshProgress && more ? LOOP_STALLED : null));
+  if (reason) haltLoop(draft, updated, reason);
+  return reason;
+}
+
+/** A queued run takes fresh events for its own thread, or continuations belonging to the same budget. */
+function enqueue(
+  draft: Draft,
+  rule: Rule,
+  event: number,
+  lane: string,
+  resume?: string | null,
+  follow: Continuation = {},
+) {
   const rulesVersion = draft.view.get("config", "rules")!.version;
   const stamps = { not_before: draft.at, created_at: draft.at, rules_version: rulesVersion };
+  const compatible = (run: Row) =>
+    follow.root
+      ? run.loop_root === follow.root
+      : !run.loop_root || (!follow.automatic && run.loop_root === run.id && run.attempts > 0);
   const run =
-    rows(draft.view, "runs", { rule: rule.name, lane, state: "queued" })[0] ??
-    add(draft, "runs", { rule: rule.name, agent: rule.to, grp: rule.group, lane, state: "queued", ...stamps });
+    rows(draft.view, "runs", { rule: rule.name, lane, state: "queued" }).find(compatible) ??
+    add(draft, "runs", {
+      rule: rule.name,
+      agent: rule.to,
+      grp: rule.group,
+      lane: lane,
+      ...stamps,
+      state: "queued",
+      ...(follow.root && { loop_root: follow.root }),
+      ...(follow.automatic && { loop_auto: true }),
+    });
+  if (!follow.root && !follow.automatic && run.attempts > 0) {
+    const input = draft.view.get("events", event)!;
+    if (input.type === "card.answered" || freshEvidence(rule.name, input, eventsOf(draft.view, run.id))) {
+      put(draft, "runs", run.id, { fresh_input: true });
+    }
+  }
   put(draft, "run_events", `${run.id}:${event}`, { run_id: run.id, event_id: event });
   if (resume) put(draft, "runs", run.id, { resume });
   return run.id as number;
@@ -200,6 +352,7 @@ function recordEvent(
   routed: string[],
   paused: string[] = [],
   sent = false,
+  sourceData = false,
 ): number {
   let key = event.id;
   for (let suffix = 1; rows(draft.view, "events", { source, key }).length; suffix++) {
@@ -219,24 +372,48 @@ function recordEvent(
     ...(paused.length && { paused: JSON.stringify(paused) }),
     // Through the source's own door: only these are its to read back (`eventOutcome`), not what the hub made in its name.
     ...(sent && { sent: 1 }),
+    ...(sourceData && { source_data: true }),
     received_at: draft.at,
   }).id;
 }
 
-function ingest(draft: Draft, source: string, given: unknown, sent = false) {
+function ingest(draft: Draft, source: string, given: unknown, sent = false, follow?: Continuation) {
   const event = parseEvent(given);
   const existing = rows(draft.view, "events", { source, key: event.id })[0];
   if (existing) {
     return { event: existing.id, duplicate: true, ...routingOf(existing) };
   }
+  let blocked = sourceReason(draft, source);
   const tooDeep = event.hops > MAX_HOPS;
   const takes = (rule: Rule) =>
     eventRule(rule) && rule.when.source === source && typeMatches(rule.when.types, event.type);
   const matched = tooDeep ? [] : draft.rules.rules.filter(takes);
   // A paused rule doesn't take the event, and nothing is kept back for it: the event is recorded as skipped for it.
-  const isPaused = (rule: Rule) => !!pauseOf(draft.view, rule, draft.now);
+  const isPaused = (rule: Rule) => !!blocked || !!pauseOf(draft.view, rule, draft.now);
   const paused = matched.filter(isPaused).map((rule) => rule.name);
-  const taking = matched.filter((rule) => !isPaused(rule));
+  let taking = matched.filter((rule) => !isPaused(rule));
+  let halted: string | undefined;
+  if (!follow)
+    taking = taking.filter((rule) => {
+      const stopped = stoppedEvidence(draft, rule.name, source, event);
+      if (!stopped || matterFor(draft.view, rule.name)) return true;
+      paused.push(rule.name);
+      halted ??= stopped;
+      return false;
+    });
+  const cap = connection(draft.view, "source", source).maxQueued;
+  if (cap && !blocked) {
+    const queued = rows(draft.view, "runs", { state: "queued" });
+    let slots = cap - queued.filter((r) => sourceOf(draft.view, r.id) === source).length;
+    taking = taking.filter((rule) => {
+      if (queued.some((r) => r.rule === rule.name && r.lane === (rule.parallel ? event.subject : ""))) return true;
+      if (slots-- > 0) return true;
+      paused.push(rule.name);
+      blocked = "达到待处理上限";
+      return false;
+    });
+  }
+  blocked ??= halted ?? null;
   const id = recordEvent(
     draft,
     source,
@@ -244,13 +421,16 @@ function ingest(draft: Draft, source: string, given: unknown, sent = false) {
     matched.map((rule) => rule.name),
     paused,
     sent,
+    !follow,
   );
   if (tooDeep) {
     const words = `同一条处理链已超过 ${MAX_HOPS} 层，后续事件已记录，没有继续派发。`;
     notify(draft, `hops:${source}:${event.id}`, "事件循环已停止", words, { once: true });
   }
-  for (const rule of taking) enqueue(draft, rule, id, rule.parallel ? event.subject : "");
-  return { event: id, duplicate: false, routed: taking.map((rule) => rule.name), paused };
+  if (!blocked || taking.length) consume(draft, connection(draft.view, "source", source));
+  if (blocked) put(draft, "events", id, { blocked });
+  for (const rule of taking) enqueue(draft, rule, id, rule.parallel ? event.subject : "", null, follow);
+  return { event: id, duplicate: false, ...(blocked && { blocked }), routed: taking.map((rule) => rule.name), paused };
 }
 
 function heldRun(draft: Draft, id: number, token: string, states: string[]) {
@@ -313,14 +493,33 @@ function claimNext(draft: Draft, worker: string, claim: string) {
     const rule = ruleNamed(draft, run.rule);
     // What was queued before a pause, or an answer that came in during one, waits for the resume.
     if (!rule || !agents.includes(rule.to) || pauseOf(draft.view, rule, draft.now)) return false;
+    const reason = admissionReason(draft, run, rule.to);
+    if (reason) {
+      if (run.blocked !== reason) put(draft, "runs", run.id, { blocked: reason });
+      return false;
+    }
+    const loop = run.loop_root && loopOf(draft, run);
+    if (loop?.active || loop?.halt) return false;
     const agentLimit = draft.rules.agents[rule.to].maxActive;
-    return (
-      Date.parse(run.not_before) <= draft.now &&
-      !claimed.some((other) => other.grp === run.grp && other.lane === run.lane) &&
-      claimed.filter((other) => other.grp === run.grp).length < groupLimit(run.grp) &&
-      (rule.maxActive === undefined || claimed.filter((other) => other.rule === run.rule).length < rule.maxActive) &&
-      (agentLimit === undefined || claimed.filter((other) => other.agent === rule.to).length < agentLimit)
-    );
+    if (
+      Date.parse(run.not_before) > draft.now ||
+      claimed.some((other) => other.grp === run.grp && other.lane === run.lane) ||
+      claimed.filter((other) => other.grp === run.grp).length >= groupLimit(run.grp) ||
+      (rule.maxActive !== undefined && claimed.filter((other) => other.rule === run.rule).length >= rule.maxActive) ||
+      (agentLimit !== undefined && claimed.filter((other) => other.agent === rule.to).length >= agentLimit)
+    )
+      return false;
+    if (!run.loop_root && !run.manual && !matterFor(draft.view, run.rule)) {
+      const events = eventsOf(draft.view, run.id);
+      const reasons = events.map((event) =>
+        isInput(event) ? stoppedEvidence(draft, run.rule, event.source, event) : null,
+      );
+      if (reasons.length && reasons.every(Boolean)) {
+        put(draft, "runs", run.id, { state: "cancelled", finished_at: draft.at, summary: reasons[0] });
+        return false;
+      }
+    }
+    return true;
   };
   // The same claim again means the answer got lost: it gets back the run it already has.
   const held = claimed.find((run) => run.claim === claim && workerOf(draft.view, run) === worker);
@@ -328,6 +527,9 @@ function claimNext(draft: Draft, worker: string, claim: string) {
   if (!run) return null;
   if (!held) {
     assignQueued(draft, run);
+    reserve(draft, draft.view.get("runs", run.id)!, ruleNamed(draft, run.rule)!.to);
+    reserveLoop(draft, draft.view.get("runs", run.id)!);
+    put(draft, "runs", run.id, { blocked: null });
     settleSession(draft, draft.view.get("runs", run.id)!);
   }
   const since = held ? { claimed_at: run.claimed_at, link: run.link } : { claimed_at: draft.at, link: null };
@@ -340,6 +542,7 @@ function claimNext(draft: Draft, worker: string, claim: string) {
 /** Ends a run nothing will pick up again, and says so. */
 function stopRun(draft: Draft, run: Row, why: string, summary: string, words: string) {
   put(draft, "runs", run.id, { state: "cancelled", finished_at: draft.at, summary });
+  releaseQueuedMatter(draft, run);
   closeStopped(draft, run.id, summary);
   notify(draft, `run:${run.id}:${why}`, run.rule, words, threadOf(run));
 }
@@ -355,7 +558,7 @@ function opening(about: string) {
 }
 
 /** A run that didn't get through waits to try again, and takes along whatever came in for the same thing meanwhile. */
-function retryLater(draft: Draft, run: Row, result: Result) {
+function retryLater(draft: Draft, run: Row, result: Result, stopped: string | null) {
   const { id } = run;
   const attempts = run.attempts + 1;
   const notBefore = draft.now + Math.min(5 * MINUTE * 2 ** (attempts - 1), 60 * MINUTE);
@@ -372,30 +575,31 @@ function retryLater(draft: Draft, run: Row, result: Result) {
     stopRun(draft, run, "rule-gone", ...ruleGone(run.rule));
     return rejected;
   }
-  if (isTerminalBlock(result)) {
-    const summary = `物理门禁拦截：${error}（终态已终止）`;
-    const words = `物理门禁拦截或触发终态阻断（卡在：${error}），不再自动重试。`;
+  if (stopped) {
     put(draft, "runs", id, failure);
-    stopRun(draft, run, "stopped", summary, words);
-    return rejected;
-  }
-  const rule = ruleNamed(draft, run.rule);
-  const quotaPolicy = (rule as any)?.quota as QuotaPolicy | undefined;
-  const quota = evaluateQuota({ attempts, claimed_at: run.claimed_at }, quotaPolicy, draft.now);
-  if (!quota.allowed) {
-    const summary = quotaPolicy
-      ? (quota.reason ?? `触发配额熔断，不再自动重试`)
-      : `连续 ${MAX_ATTEMPTS} 次没跑成，不再自动重试`;
-    const words = quotaPolicy
-      ? `${summary}（卡在：${error}），不再自动重试。`
-      : `连续 ${MAX_ATTEMPTS} 次自动处理没跑完（卡在：${error}），不再自动重试。解决后重新触发这件事，它会从头开始。`;
-    put(draft, "runs", id, failure);
-    stopRun(draft, run, "stopped", summary, words);
+    stopRun(
+      draft,
+      run,
+      "stopped",
+      stopped,
+      stopped === LOOP_BUDGET
+        ? `${stopped}（卡在：${error}）。核实后可手动安排新一轮。`
+        : stopped === LOOP_FAILURES
+          ? `连续 ${MAX_ATTEMPTS} 次自动处理没跑完（卡在：${error}），不再自动重试。解决后可用新证据或手动安排，从头开始。`
+          : `${stopped}。不再自动重试。`,
+    );
     return rejected;
   }
   put(draft, "runs", id, { state: "queued", not_before: iso(notBefore), ...failure });
   const waiting = rows(draft.view, "runs", { rule: run.rule, lane: run.lane, state: "queued" });
-  for (const other of waiting.filter((other) => other.id !== id)) {
+  for (const other of waiting.filter((other) => other.id !== id && !other.loop_root)) {
+    if (
+      eventsOf(draft.view, other.id).some(
+        (event) => event.type === "card.answered" || freshEvidence(run.rule, event, eventsOf(draft.view, id)),
+      )
+    ) {
+      put(draft, "runs", id, { fresh_input: true });
+    }
     for (const link of rows(draft.view, "run_events", { run_id: other.id })) {
       put(draft, "run_events", `${id}:${link.event_id}`, { run_id: id, event_id: link.event_id });
       set(draft, "run_events", `${other.id}:${link.event_id}`, null);
@@ -403,10 +607,11 @@ function retryLater(draft: Draft, run: Row, result: Result) {
     set(draft, "runs", other.id, null);
     if (other.resume) put(draft, "runs", id, { resume: other.resume });
   }
-  if (!result.notice?.some((notice) => !notice.fyi) && attempts === 3) {
+  const streak = loopOf(draft, run)?.failures ?? attempts;
+  if (streak === MAX_ATTEMPTS - 1 && !result.notice?.some((notice) => !notice.fyi)) {
     const clock = { timeZone: draft.rules.timezone, hour: "2-digit", minute: "2-digit", hourCycle: "h23" } as const;
     const time = new Intl.DateTimeFormat("zh-CN", clock).format(notBefore);
-    const words = `连续 3 次自动处理没跑完（卡在：${error}），${time} 会自动再试。`;
+    const words = `连续 ${streak} 次自动处理没跑完（卡在：${error}），${time} 会再试一次。`;
     notify(draft, `run:${id}:failing`, run.rule, words, threadOf(run));
   }
   assignQueued(draft, draft.view.get("runs", id)!);
@@ -427,6 +632,7 @@ function scheduleReview(draft: Draft, run: Row, later: Later) {
     session,
     agent: run.agent,
     hops: hopsOf(draft, run),
+    loop_root: run.loop_root ?? null,
   };
   if (existing) return void put(draft, "timers", existing.id, fields);
   const source = sourceOf(draft.view, run.id) ?? SCHEDULE;
@@ -434,10 +640,10 @@ function scheduleReview(draft: Draft, run: Row, later: Later) {
 }
 
 /** A receipt takes effect here, all of it in the one fact. */
-function applyReceipt(draft: Draft, run: Row, result: Result) {
+function applyReceipt(draft: Draft, run: Row, result: Result, stopped: string | null) {
   const { id } = run;
   const rule = ruleNamed(draft, run.rule);
-  const summary = result.summary ?? "";
+  const summary = [result.summary, stopped].filter(Boolean).join("。");
   const rejected: Rejected[] = [];
   put(draft, "runs", id, { state: result.outcome, finished_at: draft.at, summary, error: null, cancel_at: null });
   closeOpen(draft, (key) => key === `run:${id}:failing`, "后来跑成了");
@@ -457,11 +663,18 @@ function applyReceipt(draft: Draft, run: Row, result: Result) {
     const once = { fyi: true, once: true, ...threadOf(run), source: sourceOf(draft.view, id), run: id };
     notify(draft, `run:${id}:done`, run.rule, summary, once);
   }
-  for (const later of result.later ?? []) scheduleReview(draft, run, later);
+  for (const later of result.later ?? []) {
+    if (stopped && !later.cancel) rejected.push({ what: "later", reason: stopped });
+    else scheduleReview(draft, run, later);
+  }
   const emitted: number[] = [];
   for (const event of result.events ?? []) {
-    if (rule?.emits && typeMatches(rule.emits.types, event.type)) {
-      const sent = ingest(draft, rule.emits.source, { ...event, hops: hopsOf(draft, run) + 1 });
+    if (stopped) rejected.push({ what: "events", reason: stopped });
+    else if (rule?.emits && typeMatches(rule.emits.types, event.type)) {
+      // A scheduled command's discovery batch may contain unrelated tasks, each with its own budget.
+      const discovery = !eventRule(rule) && draft.rules.agents[run.agent]?.use === "command" && !run.loop_auto;
+      const follow = discovery ? undefined : { root: run.loop_root, automatic: true };
+      const sent = ingest(draft, rule.emits.source, { ...event, hops: hopsOf(draft, run) + 1 }, false, follow);
       // A number already taken is an earlier event's, perhaps another source's: what it says isn't what this receipt sent.
       if (!sent.duplicate) emitted.push(sent.event);
     } else rejected.push({ what: "events", reason: `规则「${run.rule}」没有写可以发 ${event.type}` });
@@ -486,6 +699,12 @@ function finish(draft: Draft, id: number, token: string, given: unknown) {
     ? JSON.stringify(addUsage(run.usage ? JSON.parse(run.usage) : undefined, result.usage))
     : run.usage;
   put(draft, "runs", id, { last_issued: run.issued, last_result: hash, issued: null, session, usage });
+  settle(draft, run, result);
+  const stopped = settleLoop(draft, run, result);
+  if (run.matter_id) {
+    result.later = (result.later ?? []).filter((item) => item.cancel);
+    result.events = [];
+  }
   let rejected: Rejected[] = [];
   // Told to stop, one that failed first has stopped all the same: trying again would start what the owner ended.
   if (result.outcome === "cancelled" || (result.outcome === "failed" && run.cancel_at)) {
@@ -496,8 +715,49 @@ function finish(draft: Draft, id: number, token: string, given: unknown) {
       cancel_at: null,
     });
     closeStopped(draft, id, "已停止");
-  } else if (result.outcome === "failed") rejected = retryLater(draft, run, result);
-  else rejected = applyReceipt(draft, run, result);
+  } else if (result.outcome === "failed" && run.matter_id) {
+    put(draft, "runs", id, {
+      state: "cancelled",
+      finished_at: draft.at,
+      error: result.error,
+      summary: "事项受阻，不自动重试",
+    });
+  } else if (result.outcome === "failed") rejected = retryLater(draft, run, result, stopped);
+  else rejected = applyReceipt(draft, run, result, stopped);
+  if (run.matter_id) {
+    const matter = draft.view.get("matters", run.matter_id)!;
+    if (matter.status === "ready_for_review") {
+      const name = Object.keys(matter.rules).find((name) => matter.rules[name] === "review");
+      const review = name && ruleNamed(draft, name);
+      if (review) {
+        const event = recordEvent(
+          draft,
+          eventRule(review) ? review.when.source : SCHEDULE,
+          {
+            id: `matter-review:${id}`,
+            type: "matter.review",
+            subject: matter.id,
+            summary: "候选结果已提交，复核一次",
+            detail: matter.candidate,
+          },
+          [review.name],
+        );
+        const readyRun = enqueue(draft, review, event, matter.id);
+        put(draft, "matters", matter.id, { readyRun });
+      } else put(draft, "matters", matter.id, { status: "needs_attention", summary: "已有候选结果，但未配置复核规则" });
+    }
+  }
+  const rule = ruleNamed(draft, run.rule);
+  if (
+    run.manual &&
+    rule &&
+    !eventRule(rule) &&
+    !stopped &&
+    (result.outcome === "done" || result.outcome === "nothing")
+  ) {
+    const { proof } = evidenceKeys(rule.name, SCHEDULE, scheduleEvidence);
+    if (draft.view.get("loops", proof)) set(draft, "loops", proof, null);
+  }
   put(draft, "runs", id, { last_answer: JSON.stringify(rejected) });
   return { rejected };
 }
@@ -535,11 +795,21 @@ function answer(draft: Draft, id: number, given: Row) {
   const eventId = recordEvent(draft, card.source ?? SCHEDULE, event, rule ? [rule.name] : []);
   const decision = { choice: given.choice ?? null, answer: text, by: given.by ?? null, decided_at: draft.at };
   put(draft, "cards", id, { state: "decided", ...decision, answer_event: eventId, version: card.version + 1 });
-  if (rule) enqueue(draft, rule, eventId, card.lane, card.agent === rule.to ? card.session : null);
+  if (rule) {
+    const parent = card.run_id && draft.view.get("runs", card.run_id);
+    const loop = parent?.loop_root && loopOf(draft, parent);
+    const resume = card.agent === rule.to ? card.session : null;
+    if (loop?.halt === LOOP_BUDGET) {
+      const run = enqueue(draft, rule, eventId, card.lane, resume, { root: loop.id });
+      put(draft, "runs", run, { state: "cancelled", finished_at: draft.at, summary: LOOP_BUDGET });
+    } else enqueue(draft, rule, eventId, card.lane, resume);
+  }
   return { changed: true, state: "decided" };
 }
 
 function nextCard(draft: Draft, channel: string) {
+  const gate = connection(draft.view, "channel", channel);
+  if (connectionReason(gate, draft.now)) return null;
   const { now } = draft;
   for (const card of draft.view.deliveryCandidates(channel, now)) {
     const reach = (card.rule ? ruleNamed(draft, card.rule)?.channels : undefined) ?? draft.rules.defaultChannels;
@@ -557,6 +827,7 @@ function nextCard(draft: Draft, channel: string) {
     }
     const attempt = { tries: delivery.tries + 1, first_try_at: firstTry ?? draft.at, not_before: iso(now + MINUTE) };
     put(draft, "deliveries", key, { card_id: card.id, channel, ...attempt });
+    consume(draft, gate);
     return cardView(card, draft.env, delivery.ref, draft.rules.channels[channel]?.links === true);
   }
   return null;
@@ -584,12 +855,18 @@ function tick(draft: Draft) {
     if (now < Date.parse(schedule.next_at)) continue;
     const slot = iso(latestBefore(cron, Date.parse(schedule.next_at), now, timezone));
     // Paused, the moment passes without a run, and the next one is the next one: a resume owes nothing.
-    if (pauseOf(draft.view, rule, now)) {
+    if (
+      pauseOf(draft.view, rule, now) ||
+      stoppedEvidence(draft, rule.name, SCHEDULE, scheduleEvidence) ||
+      sourceReason(draft, SCHEDULE) ||
+      (rule.emits && !connection(draft.view, "source", rule.emits.source).enabled)
+    ) {
       put(draft, "schedules", rule.name, { next_at: nextAt(), skipped_at: slot });
       continue;
     }
     const key = `${rule.name}@${slot}`;
     if (!rows(draft.view, "events", { source: SCHEDULE, key }).length) {
+      consume(draft, connection(draft.view, "source", SCHEDULE));
       enqueue(draft, rule, recordEvent(draft, SCHEDULE, { id: key, type: "schedule.tick" }, [rule.name]), "");
     }
     put(draft, "schedules", rule.name, { next_at: nextAt() });
@@ -600,8 +877,12 @@ function tick(draft: Draft) {
     const event = { id: `timer:${timer.id}`, type: "timer.due", subject: timer.lane, hops: timer.hops ?? 0 };
     const eventId = recordEvent(draft, timer.source, event, rule ? [rule.name] : []);
     put(draft, "timers", timer.id, { event_id: eventId });
-    if (rule) enqueue(draft, rule, eventId, timer.lane, timer.agent === rule.to ? timer.session : null);
-    else {
+    if (rule) {
+      enqueue(draft, rule, eventId, timer.lane, timer.agent === rule.to ? timer.session : null, {
+        root: timer.loop_root ?? undefined,
+        automatic: true,
+      });
+    } else {
       const [, words] = ruleGone(timer.rule, `到期的复查「${opening(timer.about)}」`);
       notify(draft, `timer:${timer.id}:rule-gone`, timer.rule, words, { rule: timer.rule, lane: timer.lane });
     }
@@ -783,6 +1064,7 @@ const HANDLERS: Record<string, (draft: Draft, ...args: any[]) => unknown> = {
     if (!run) throw new NotFound("没有这一轮");
     if (run.state === "queued") {
       put(draft, "runs", id, { state: "cancelled", finished_at: draft.at });
+      releaseQueuedMatter(draft, run);
       closeStopped(draft, id, "已停止");
     } else if (run.state === "claimed") put(draft, "runs", id, { cancel_at: draft.at });
     else throw new InputError("这一轮已经结束了");
@@ -821,4 +1103,75 @@ const HANDLERS: Record<string, (draft: Draft, ...args: any[]) => unknown> = {
   sweep,
   tick,
   ...CONTROL,
+  setConnection,
+  setMatter,
+  recoverMatter(draft, id, given) {
+    const m = draft.view.get("matters", id);
+    if (!m) throw new NotFound("没有这个事项");
+    const run = m.activeRun && draft.view.get("runs", m.activeRun);
+    if (!run || run.state !== "unknown") throw new Conflict("仅能解除已失联、状态待确认的执行");
+    if (
+      given?.confirmedStopped !== true ||
+      typeof given.reason !== "string" ||
+      !given.reason.trim() ||
+      given.reason.length > 1000
+    )
+      throw new InputError("请先确认旧执行和子进程已停止，并填写核实记录 reason");
+    settle(draft, run, { outcome: "cancelled", summary: given.reason });
+    put(draft, "runs", run.id, {
+      state: "cancelled",
+      issued: null,
+      last_issued: null,
+      finished_at: draft.at,
+      summary: given.reason,
+    });
+    closeStopped(draft, run.id, "本人核实旧执行已结束");
+    return { status: "needs_attention" };
+  },
+  wakeMatter(draft, id, given) {
+    const m = draft.view.get("matters", id);
+    if (!m) throw new NotFound("没有这个事项");
+    if (["running", "ready", "ready_for_review"].includes(m.status))
+      throw new Conflict("事项已有待执行或正在执行的工作");
+    if (m.status === "resolved") throw new Conflict("事项已结案");
+    const e = given?.evidence;
+    if (
+      !e ||
+      typeof e.key !== "string" ||
+      !e.key ||
+      e.key.length > 200 ||
+      typeof e.path !== "string" ||
+      !e.path ||
+      e.path.length > 1000 ||
+      !Number.isFinite(Date.parse(e.observedAt)) ||
+      Date.parse(e.observedAt) > draft.now
+    )
+      throw new InputError("需要新证据编号、位置和实际发生时间");
+    if (m.evidenceKeys.includes(e.key)) throw new Conflict("这份证据已经处理过，不重复续跑");
+    if (m.spent.starts >= m.budget.maxStarts || m.spent.ms >= m.budget.maxMs) throw new Conflict("事项累计预算已用完");
+    if (m.rules[given.rule] !== "work") throw new InputError("规则不属于这个事项");
+    const rule = ruleNamed(draft, given.rule)!;
+    if (pauseOf(draft.view, rule, draft.now)) throw new Conflict("规则已暂停");
+    const event = recordEvent(
+      draft,
+      eventRule(rule) ? rule.when.source : SCHEDULE,
+      {
+        id: `matter:${id}:${e.key}`,
+        type: "matter.evidence",
+        subject: id,
+        summary: "本人确认新证据，续办事项",
+        detail: JSON.stringify(e),
+      },
+      [rule.name],
+    );
+    const run = enqueue(draft, rule, event, id);
+    put(draft, "matters", id, {
+      status: "ready",
+      readyRun: run,
+      evidence: e,
+      evidenceKeys: [...m.evidenceKeys, e.key],
+      updatedAt: draft.at,
+    });
+    return { run };
+  },
 };

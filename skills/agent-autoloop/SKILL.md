@@ -256,3 +256,7 @@ Windows 用任务计划程序在本人登录后启动；通过 SSH 管理时仍�
 ## 版本与卸载
 
 `agent-autoloop --version` 显示版本和提交。`agent-autoloop uninstall` 确认后删除自身程序、链接和服务，规则、密钥和记录保留；`--yes` 只跳过确认。
+
+事项治理与限流统一使用中台的 /v1/governance、/v1/connections、/v1/matters 本人接口，见 docs/protocol.md「连接控制与统一事项」。不得在 Agent 插件另设预算账本、受阻后定时自查或无条件派复核；来源负责证据归一化，处理器一次执行后交结构化 matter 回执。
+
+普通任务的自动重试、复查和交接共享预算。复查后只有出现可核对的新变化，才在成功回执用 `progress` 写稳定的证据引用；不能用时间、换名或回执编号充当进展。

@@ -1,6 +1,8 @@
 import type { Rule } from "../kernel/rules.ts";
 export type Job = {
   run: number;
+  governed?: boolean;
+  deadline?: number;
   token: string;
   attempt: number;
   rule: Pick<Rule, "name" | "cwd" | "skill" | "prompt" | "title" | "emits">;
@@ -19,6 +21,15 @@ export type Job = {
   session: string | null;
   askFirst: string[];
   context: {
+    matter?: {
+      id: string;
+      goal: string;
+      wakeCondition: string;
+      evidence?: object;
+      candidate?: string;
+      spent: Record<string, number>;
+      budget: Record<string, number>;
+    };
     events: {
       id: string;
       source: string;

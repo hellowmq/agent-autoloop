@@ -428,3 +428,19 @@ test("there's no other page: what's going on is read through the doors", async (
   for (const path of ["/", "/index.html", "/app.js", "/style.css", "/../package.json"])
     assert.equal((await call(path)).status, 404, path);
 });
+
+test("governance and evidence wake require owner credentials and reject invalid controls", async () => {
+  for (const key of [undefined, keys.app, keys.w1, keys.chat]) {
+    assert.equal((await call("/v1/governance", { key })).status, 401);
+    assert.equal((await call("/v1/connections/agent/a1", { key, body: { enabled: false } })).status, 401);
+    assert.equal((await call("/v1/matters/test/wake", { key, body: {} })).status, 401);
+  }
+  assert.equal((await call("/v1/connections/agent/a1", { key: keys.owner, body: { perDay: -1 } })).status, 400);
+  assert.equal(
+    (await call("/v1/connections/agent/a1", { key: keys.owner, body: { enabled: true, perDay: 5 } })).status,
+    200,
+  );
+  const state = await call("/v1/governance", { key: keys.owner });
+  assert.equal(state.status, 200);
+  assert.equal(state.json.connections.find((c: any) => c.id === "agent:a1").perDay, 5);
+});

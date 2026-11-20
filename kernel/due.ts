@@ -34,6 +34,15 @@ export function deadlines(view: View, now: number) {
   const add = (kind: string, key: string, at: number) => {
     due[`${kind}:${key}`] = { kind, key, at };
   };
+  for (const c of rows(view, "controls")) {
+    for (const [span, limit, duration] of [
+      ["minute", "perMinute", MINUTE],
+      ["day", "perDay", 24 * 60 * MINUTE],
+    ] as const) {
+      const ends = (c[`${span}At`] ?? 0) + duration;
+      if (c.enabled && c[limit] && c[`${span}Count`] >= c[limit] && ends > now) add("quota", `${c.id}:${span}`, ends);
+    }
+  }
   const scheduled = (rule: string) =>
     configuration(view).rules.some((known) => known.name === rule && "cron" in known.when);
   for (const schedule of rows(view, "schedules")) {

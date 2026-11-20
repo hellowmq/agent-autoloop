@@ -150,7 +150,7 @@ GET /v1/events/34                  Authorization: Bearer <来源的密钥>
 | `unknown`   | 接单程序 5 分钟没报这一轮，不确定还在不在跑；之后交的结果照样收                            |
 | `done`      | 做成了                                                                                     |
 | `nothing`   | 看过了，没事可做                                                                           |
-| `cancelled` | 结束了，没做成：连续 10 次没跑成不再重试、规则删掉了（`summary` 写明是哪种），或本人停掉的 |
+| `cancelled` | 结束了，没做成：连续失败或任务预算到顶不再重试、规则删掉了（`summary` 写明是哪种），或本人停掉的 |
 
 三种别的进法，到中台都是同一种事件：
 
@@ -220,6 +220,7 @@ POST /v1/runs/12/result    Authorization: Bearer <token>   Result
 {
   "outcome": "done" | "nothing" | "failed" | "cancelled",
   "summary": "一句话", "error": "没跑成的原因", "session": "…",
+  "progress": "新增可核对成果的稳定引用，可省略",
   "usage": { "input": 0, "output": 0, "cached": 0, "cost": 0 },
   // 下面就是回执，一个事务里一次生效
   "ask":     [{ "title", "text", "options": ["…", "…"], "recommend": 0, "about": "留给接着干的自己", "key": "这件事的固定名字" }],
@@ -374,7 +375,7 @@ POST /v1/rules/巡检/run        { "subject": "#12", "reason": "看一眼" }    
 | 来源把同一条事件发了两遍                 | 只记一次                                                                                                                                                                                                                            |
 | 领活的响应丢了                           | 同一个 `claim` 拿回同一份活                                                                                                                                                                                                         |
 | 交结果的响应丢了                         | 重放得到同样的确认                                                                                                                                                                                                                  |
-| Agent 没跑成                             | 5 分钟后重派，每次翻倍，最长 1 小时；期间来的同一事项的事件并进这一轮；连续第 3 次告诉你；连续第 10 次不再重试，这一轮记为 `cancelled` 并发一张通知卡片，正在跑时新来的事件另算一轮；这一轮结束或被停掉时，说它会再试的卡片一起关掉 |
+| Agent 没跑成                             | 5 分钟后重派，每次翻倍，最长 1 小时；第二次连续失败时告知最后一次重试，第三次连续失败或预算到顶便停止并说明原因。等待中的新来源内容能中断失败连击，但不会清空本次累计消耗。 |
 | 需要本人恢复浏览器连接、登录或验证       | 本轮结束，保留已完成业务和待验收项，用问题卡片等回答，不自动重派                                                                                                                                                                    |
 | 原会话接不上                             | 开新会话，靠资料文件接着干                                                                                                                                                                                                          |
 | 接上了原会话，干到一半断了               | 算没跑成，留在原会话按上面的节奏重派，不开新会话把业务重做一遍                                                                                                                                                                      |
@@ -570,3 +571,37 @@ Ship 使用本引擎仓库的 `plugins/delivery/action.yml`，项目固定到发
 `/v1` 单独算：只有 HTTP 接口不兼容时才变，软件到 2.0 不等于协议到 `/v2`。发出去的版本不再改，有问题就发下一个号。
 
 常规改动一天最多发一版；崩溃、丢数据、安全问题、装不上的修复随时发。只改文档、测试、CI 的不发。大改动可以先发试用版（`v1.2.0-rc.1`），安装和 `update` 不会装到它。
+
+### 连接控制与统一事项
+
+这是可选的增量协议：未登记控制或事项的旧规则保持原行为。消息源、Agent 和通知渠道仍由外部插件提供；插件只做接入、一次执行和投递，事项状态、续跑许可、限流及预算归内核。工作台是本人 API 的客户端，不另记预算。
+
+本人密钥可读 `GET /v1/governance`，返回 `connections` 和 `matters`；`/v1/state` 同时包含它们。写入 `POST /v1/connections/<kind>/<name>`，部分更新、不清零累计计数，字段设 `null` 可解除数值限制：
+
+| kind | 字段 | 控制位置 |
+| --- | --- | --- |
+| source | enabled、perMinute、maxQueued | 事件去重后、分发前；一条事件的多规则分发也受队列上限约束 |
+| agent | enabled、perMinute、perDay、maxActive、perRunMinutes、pool | 每次领单前，含手动、回答和重试 |
+| channel | enabled、perMinute | 每次领取通知，包括投递重试 |
+| pool | enabled、perMinute、perDay、maxActive、perRunMinutes | 引用同名 pool 的 Agent 共享 |
+| global/execution | enabled、perMinute、perDay、maxActive、perRunMinutes | 全部 Agent 共同受限 |
+
+未设置时 enabled=true，数值不限。数值须为正整数。source 的 `schedule` 表示定时入口；停用某个来源也阻止定时规则向它采集（`emits.source`），包含已经排队、尚未领取的任务。启停不卸载插件、不取消在途执行。停用或超限的来源事件仍记录，ack 的 `blocked` 和 `paused` 说明原因，恢复不自动补跑；通知保留待发，已发卡片仍可回答。Agent 的限流任务保持排队，状态含 `blocked` 原因。分钟和 24 小时窗口自第一次计数开始，到期表负责唤醒；不是自然日额度。多个限制同时取严者。额度计数随事实持久化，重启或切换开关不重置。限流控制计的是事件／执行／投递次数，不是供应商账单。
+
+`POST /v1/matters/<id>` 登记事项：`title`、`goal`、`wakeCondition`、`rules`（规则名到 `work` 或 `review`）、`budget`（`maxStarts`、`maxMs`、`perRunMs`）。可设置 `status` 为 `waiting_evidence`、`needs_attention`、`awaiting_verification`、`resolved`；只有本人验收后能 resolved。首次可用 `baseline` 导入历史 starts、ms 和已知用量；后续不能重新导入清零。一条规则只属于一个事项，预算跨其所有 Agent 与阶段累计，改执行器或事件编号不能重置。
+
+只有本人 `POST /v1/matters/<id>/wake {rule, evidence:{key,path,observedAt}}` 能登记新证据并授权工作轮次。rule 必须是本事项 work 规则，证据 key 未使用，时间已发生，预算充足，且没有已批准待执行或正在执行的轮次。资料来源负责保存并核验真实证据；内核不读文件或判断现场真实性。普通事件、卡片回答、手动运行及定时器均不能替代这次许可。
+
+领单与预算预留在同一事务内完成：一次启动先占用本轮时间上限，`Job.governed=true`、`Job.deadline` 为绝对截止毫秒，`context.matter` 提供目标、证据、候选和累计用量。接单程序必须遵守绝对截止，不另开模型修回执或换新会话重试；若要用外部 worker，须先支持这两个可选字段再启用控制。正常结束按领单到回执的耗时结算；失败、取消、失联保留整段预留，防止未知消耗变成免费重试。usage 只累加已报告值，缺失 Token／费用另计，不能把未知当作零费用。
+
+事项回执增加 `matter:{status,summary,candidate?}`。status 可为 waiting_evidence、needs_attention、ready_for_review、awaiting_verification；ready_for_review 必须有 candidate，指出新增成果和验证记录的位置。内核只为 work 阶段的一次新候选排一轮 review，复核不能再自发复核。事项回执的交接 events 和非取消 later 均不派发，failed 不自动重试。回执未给事项结论则 needs_attention。旧排队事件即使在事项可复核时也不能抢占本轮许可。
+
+取消已获准的排队轮次会清理续跑许可、转 needs_attention，不消耗启动预算。若正在执行的轮次失联变 unknown，本人先核实旧执行及其子进程确已结束，再 `POST /v1/matters/<id>/recover {confirmedStopped:true,reason:"核实记录"}`：撤销旧令牌，保留预留消耗，转 needs_attention。仅超时不会自动解锁重复执行。新证据及预算条件仍适用于下一轮。
+
+### 普通任务的防空转
+
+普通任务默认最多连续失败 3 次、累计领单 10 次、累计执行 60 分钟，任一到顶即停止。实际执行窗口从领单到收到回执计时，等待重试和复查的间隔不计。重试、定时复查和回执交接共同使用最初任务的额度，换 Agent、换事件编号或更名定时器不增加额度。仍未确认结束的执行继续占住同一条链。专门登记的事项用自己的证据门槛及预算。
+
+普通任务可安排一次自动复查或交接。复查或交接已执行一轮后，若还要继续，成功回执必须带一个首次出现的 `progress` 字符串（最多 500 字），指向可从原处查到的实际变化，例如提交号、日志指纹或外部结果版本。把同一证据写成同一个引用。中台比较已有引用，不访问外部服务核验成果。缺少新进展时，拒绝新的非取消 `later` 与 `events`，清理同一条链仍排着的自动续跑。工作结果、通知和已经记录的证据保留。卡片回答是新的人工输入，正常时可继续处理；原任务的预算已用完时，回答仍留记录，不自动启动。
+
+源事件以规则、来源、对象和实际内容识别，同一份内容换编号不能重新触发已停任务。预算用完后，有明确对象编号的同一来源任务不会被后续自动事件重新启动，可由本人核实后手动运行。正常完成的独立 cron 周期、以及定时命令采集到的不同对象各是独立任务。定时任务触发停手后不靠下一个 cron 到点重启，本人手动执行确认恢复后再继续定时。新版本的接单程序使用现有 `Job.governed` 与绝对 `Job.deadline` 来禁止隐式二次启动并落实时限。普通任务保留计数、结果与停手原因的事实，重启不清零。

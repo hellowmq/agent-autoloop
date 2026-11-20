@@ -45,7 +45,11 @@ export function sourceOf(view: View, runId: number) {
 /** The rules an event went to, and the ones that would have taken it but were paused. */
 export function routingOf(event: Row) {
   const paused: string[] = JSON.parse(event.paused ?? "[]");
-  return { routed: JSON.parse(event.routed).filter((name: string) => !paused.includes(name)), paused };
+  return {
+    ...(typeof event.blocked === "string" ? { blocked: event.blocked } : {}),
+    routed: JSON.parse(event.routed).filter((name: string) => !paused.includes(name)),
+    paused,
+  };
 }
 
 /**
@@ -138,6 +142,8 @@ export function jobOf(view: View, run: Row, env: Environment): Job {
   const timerView = (timer: Row) => ({ key: timer.key, about: timer.about, at: timer.at });
   return {
     run: run.id,
+    ...(run.governed && { governed: true }),
+    ...(run.deadline && { deadline: run.deadline }),
     token: credential(env, "run", run.id, run.issued),
     attempt: run.attempts + 1,
     rule: { name, cwd, skill, prompt, title, emits },
@@ -145,6 +151,7 @@ export function jobOf(view: View, run: Row, env: Environment): Job {
     session: run.session ?? run.resume,
     askFirst: rules.askFirst,
     context: {
+      ...(run.matter_id && { matter: view.get("matters", run.matter_id) as any }),
       events: events.map(({ key: id, source, type, subject, summary, detail, link, received_at: receivedAt, hops }) => {
         const sourceName = rules.sources[source]?.name ?? source;
         return { id, source, sourceName, type, subject, summary, detail, link, receivedAt, hops: hops ?? 0 };

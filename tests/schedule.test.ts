@@ -18,11 +18,12 @@ const rulesFile = join(home, "rules.json");
 writeFileSync(rulesFile, readFileSync(process.env.AGENT_AUTOLOOP_RULES!, "utf8"));
 process.env.AGENT_AUTOLOOP_RULES = rulesFile;
 const { execute, reloadRules, tick } = await import("./hub.ts");
-const { ingest } = await import("./hub.ts");
+const { ingest, fixtureClear } = await import("./hub.ts");
 const { claimNext, finish, started, heartbeat } = await import("./hub.ts");
 const { all, one, run } = await import("./storage.ts");
 
 const clean = () => {
+  fixtureClear("loops");
   for (const table of ["run_events", "runs", "events", "seen", "cards", "deliveries", "timers", "schedules"])
     run(`DELETE FROM ${table}`);
 };
@@ -117,7 +118,11 @@ test("a run's look-again fires once at its time, on its thread, in its session, 
   finish(
     next.run,
     next.token,
-    { outcome: "nothing", later: [{ key: "recheck", at: new Date(at(120)).toISOString(), about: "再看一次" }] },
+    {
+      outcome: "done",
+      progress: "原站恢复，探测记录 v2",
+      later: [{ key: "recheck", at: new Date(at(120)).toISOString(), about: "再看一次" }],
+    },
     at(62),
   );
   assert.equal(

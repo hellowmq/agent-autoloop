@@ -12,7 +12,7 @@ const VIEWS = {
   events: "id source key type subject summary detail link routed paused received_at",
   runs:
     "id rule agent grp lane state attempts not_before claim last_result cancel_at resume session link created_at " +
-    "claimed_at seen_at finished_at manual summary error usage",
+    "claimed_at seen_at finished_at manual blocked summary error usage",
   run_events: "run_id event_id",
   cards:
     "id key kind title text options recommend about state fyi quiet choice answer by result rule lane grp source " +
@@ -207,6 +207,7 @@ export function stateOf(now: number, before: number | undefined, rules: Rules, {
       rule: run.rule,
       agent: run.agent,
       state: run.state,
+      blocked: run.blocked ?? null,
       attempts: run.attempts,
       createdAt: run.created_at,
       claimedAt: run.claimed_at,
