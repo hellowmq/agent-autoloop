@@ -4,7 +4,7 @@
 
 **中文** | [English](README.en.md)
 
-[这个 fork 改了什么](#这个-fork-改了什么) · [上手](#上手) · [场景模板](#拿来即用的场景模板) · [插件](#插件体系四个方向都能自由替换) · [内核](#内核的四个机制) · [文档](#更多文档)
+[这个 fork 改了什么](#这个-fork-改了什么) · [安装和更新增强版](#安装和更新增强版) · [场景模板](#拿来即用的场景模板) · [插件](#插件体系四个方向都能自由替换) · [内核](#内核的四个机制) · [文档](#更多文档)
 
 ![架构图](docs/architecture.svg)
 
@@ -37,19 +37,60 @@
 
 支持 Windows、macOS 和 Linux。需要 Node 24 或更新、Git，以及一个已经登录的命令行 Agent；macOS/Linux 还需要 curl，不需要 GitHub 账号。也可以把[安装说明](INSTALL.md)交给你的 Agent。
 
-Windows PowerShell：
+### 安装和更新增强版
+
+增强版从 `hellowmq/agent-autoloop` 的 `feature/plugin-refactor` 分支安装。下面把源码留在用户目录下的 `agent-autoloop-fork`，安装后的程序从这份本地仓库取更新，请保留这个目录。示例使用 Codex，使用 Claude Code 时把 `--agent codex` 改成 `--agent claude`。
+
+如果已经装了上游版，先备份 `.agent-autoloop` 数据目录，确认当前任务结束后，运行旧版的 `agent-autoloop uninstall` 并确认卸载，再执行下面的安装命令。卸载会移除旧程序和后台服务，保留规则、密钥和运行记录。已有安装会继续沿用原来源，因此要先卸载旧程序才能切换来源。
+
+**macOS / Linux**
+
+```bash
+git clone --branch feature/plugin-refactor https://github.com/hellowmq/agent-autoloop.git "$HOME/agent-autoloop-fork"
+AGENT_AUTOLOOP_REPO="$HOME/agent-autoloop-fork" sh "$HOME/agent-autoloop-fork/install.sh" --agent codex
+```
+
+**Windows PowerShell**
+
+```powershell
+git clone --branch feature/plugin-refactor https://github.com/hellowmq/agent-autoloop.git "$env:USERPROFILE\agent-autoloop-fork"
+$env:AGENT_AUTOLOOP_REPO = "$env:USERPROFILE\agent-autoloop-fork"
+& "$env:AGENT_AUTOLOOP_REPO\install.ps1" --agent codex
+```
+
+PowerShell 的本地脚本执行策略及不注册后台服务的用法见[安装说明](INSTALL.md)。
+
+**更新时先拉取 fork 分支，再更新已安装的程序。** 第一条成功后再执行第二条。
+
+```bash
+git -C "$HOME/agent-autoloop-fork" pull --ff-only origin feature/plugin-refactor
+agent-autoloop update
+```
+
+```powershell
+git -C "$env:USERPROFILE\agent-autoloop-fork" pull --ff-only origin feature/plugin-refactor
+agent-autoloop update
+```
+
+安装或更新后，运行 `agent-autoloop --version`，把显示的提交号与源码目录的 `git rev-parse --short=12 HEAD` 输出对照。若终端找不到命令，使用安装器打印的完整路径。用 `up` 前台运行的实例需手动重启，系统级服务按 `update` 输出的提示重启。
+
+### 安装上游发布版
+
+**Windows PowerShell**
 
 ```powershell
 irm https://raw.githubusercontent.com/KKKKhazix/agent-autoloop/main/install.ps1 | iex
 ```
 
-macOS / Linux：
+**macOS / Linux**
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/KKKKhazix/agent-autoloop/main/install.sh | sh
 ```
 
-以上安装命令和 `agent-autoloop update` 使用上游发布版。本文介绍的调度增强位于本 fork 的 `feature/plugin-refactor` 分支。[上游 Release](https://github.com/KKKKhazix/agent-autoloop/releases)
+通过这两条命令新装的程序会跟随上游，之后运行 `agent-autoloop update` 会更新到最新的上游发布版。[上游 Release](https://github.com/KKKKhazix/agent-autoloop/releases)
+
+### 验证安装
 
 装好后用你本机的 Agent 真实走一遍“提问 → 退出等回复 → 拍板 → 接着干完”：
 
