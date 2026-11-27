@@ -156,7 +156,7 @@ export function stateOf(now = Date.now(), before?: number) {
     const latest = getView();
     return {
       seq: latest.seq,
-      ...state(now, before, query.configuration(latest), { all, view, unrouted }),
+      ...state(now, before, query.configuration(latest), { all, view, unrouted, projection: latest }),
       ...governanceState(latest, query.configuration(latest)),
     };
   } finally {

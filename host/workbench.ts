@@ -76,6 +76,7 @@ export function computeTopology(rulesData: any, scenarios: any[] = [], state?: a
     const running = activeRuns.find((r) => r.rule === ruleName);
     if (!running) return "idle";
     if (running.state === "claimed") return "running";
+    if (running.autoStop) return "blocked";
     if (running.state === "unknown" || (running.attempts && running.attempts > 0)) return "blocked";
     if (running.state === "done") return "done";
     return "idle";
@@ -243,7 +244,10 @@ export function computeTopology(rulesData: any, scenarios: any[] = [], state?: a
   return { nodes, edges, scenarios };
 }
 
-export function renderSvg(topology: Topology): string {
+const markupText = (value: string) =>
+  value.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;").replaceAll('"', "&quot;");
+
+export function renderSvg(topology: Topology, inlineStyles = true): string {
   const nodeMap = new Map(topology.nodes.map((n) => [n.id, n]));
   const maxY = Math.max(...topology.nodes.map((n) => n.y + n.height), 400) + 60;
   const width = 1450;
@@ -277,14 +281,14 @@ export function renderSvg(topology: Topology): string {
             : "#64748b";
 
     const pulseClass = node.status === "running" ? "pulse-anim" : "";
-    const scenarioAttr = node.scenario ? `data-scenario="${node.scenario}"` : "";
+    const scenarioAttr = node.scenario ? `data-scenario="${markupText(node.scenario)}"` : "";
 
     let badgeSvg = "";
     if (node.type === "rule") {
       badgeSvg = `
         <rect x="12" y="44" width="85" height="18" rx="4" fill="#334155" />
-        <text x="54" y="56" fill="#cbd5e1" font-size="10" font-family="monospace" text-anchor="middle">${node.driver ?? "agent"} · ${node.access ?? "read"}</text>
-        ${node.skill ? `<rect x="103" y="44" width="105" height="18" rx="4" fill="#1e293b" stroke="#475569" /><text x="155" y="56" fill="#94a3b8" font-size="10" font-family="monospace" text-anchor="middle">${node.skill}</text>` : ""}`;
+        <text x="54" y="56" fill="#cbd5e1" font-size="10" font-family="monospace" text-anchor="middle">${markupText(node.driver ?? "agent")} · ${markupText(node.access ?? "read")}</text>
+        ${node.skill ? `<rect x="103" y="44" width="105" height="18" rx="4" fill="#1e293b" stroke="#475569" /><text x="155" y="56" fill="#94a3b8" font-size="10" font-family="monospace" text-anchor="middle">${markupText(node.skill)}</text>` : ""}`;
     } else if (node.type === "event") {
       badgeSvg = `<text x="12" y="42" fill="#94a3b8" font-size="10" font-family="sans-serif">交接事件</text>`;
     } else if (node.type === "trigger") {
@@ -297,7 +301,7 @@ export function renderSvg(topology: Topology): string {
       <g class="dag-node ${pulseClass}" transform="translate(${node.x},${node.y})" ${scenarioAttr}>
         <rect width="${node.width}" height="${node.height}" rx="8" fill="#1e293b" stroke="${stateColor}" stroke-width="2" />
         <circle cx="${node.width - 15}" cy="18" r="5" fill="${stateColor}" />
-        <text x="12" y="24" fill="#f8fafc" font-size="13" font-weight="600" font-family="system-ui, sans-serif">${node.label}</text>
+        <text x="12" y="24" fill="#f8fafc" font-size="13" font-weight="600" font-family="system-ui, sans-serif">${markupText(node.label)}</text>
         ${badgeSvg}
       </g>\n`;
   }
@@ -308,7 +312,9 @@ export function renderSvg(topology: Topology): string {
         <marker id="arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
           <path d="M 0 1 L 10 5 L 0 9 z" fill="#64748b" />
         </marker>
-        <style>
+        ${
+          inlineStyles
+            ? `<style>
           .dag-edge { transition: stroke 0.2s ease; }
           .dag-edge:hover { stroke: #38bdf8; stroke-width: 3; }
           .dag-node { transition: transform 0.2s ease, opacity 0.2s ease; }
@@ -319,7 +325,9 @@ export function renderSvg(topology: Topology): string {
             100% { filter: drop-shadow(0 0 2px #3b82f6); }
           }
           .pulse-anim { animation: pulse 2s infinite ease-in-out; }
-        </style>
+        </style>`
+            : ""
+        }
       </defs>
       ${edgesSvg}
       ${nodesSvg}

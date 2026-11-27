@@ -34,6 +34,34 @@ const cli = async (...args: string[]) =>
     )
   ).stdout;
 
+test("owner state reports a stopped task chain with its shared budget, including on older pages", () => {
+  hub.ingest("app", { id: "stalled-state", type: "feedback.new", subject: "#stalled" }, at(-10));
+  const root = hub.claimNext("w1", "first-stalled", at(-10))!;
+  const receipt = {
+    outcome: "done",
+    progress: "sample:first",
+    later: [{ key: "check", at: new Date(at(-6)).toISOString(), about: "核对测试样本" }],
+  };
+  hub.finish(root.run, root.token, receipt, at(-8));
+  assert.equal(hub.stateOf(at(-8)).runs.find((run) => run.id === root.run)!.autoStop, undefined);
+  hub.execute("tick", [], at(-6));
+  const check = hub.claimNext("w1", "second-stalled", at(-6))!;
+  hub.finish(
+    check.run,
+    check.token,
+    { ...receipt, later: [{ ...receipt.later[0], at: new Date(at(-2)).toISOString() }] },
+    at(-5),
+  );
+  const start = hub.stateOf(at(-4), check.run).runs.find((run) => run.id === root.run)!;
+  const last = hub.stateOf(at(-4)).runs.find((run) => run.id === check.run)!;
+  assert.equal(last.state, "done");
+  assert.deepEqual(start.autoStop, last.autoStop);
+  assert.match(last.autoStop!.reason, /没有新的证据或进展/);
+  assert.equal(last.autoStop!.remainingStarts, 8);
+  assert.equal(last.autoStop!.remainingMs, 57 * 60_000);
+  assert.match(last.autoStop!.resumeCondition, /新证据/);
+});
+
 test("state exposes only pending timers on the first page", () => {
   hub.ingest("app", { id: "timer-state", type: "feedback.new", subject: "#timer" }, at(0));
   const job = hub.claimNext("w1", "timer-state", at(0))!;

@@ -1,0 +1,88 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light">
+  <title>Agent Autoloop 工作台</title>
+  <link rel="stylesheet" href="/style.css">
+  <script type="module" src="/app.js"></script>
+</head>
+<body>
+  <header class="header"><div class="header-inner">
+    <div class="brand"><span class="mark" aria-hidden="true">⟳</span>Agent Autoloop</div>
+    <div class="header-actions"><span id="connection" class="connection" role="status">连接中</span><button type="button" id="refresh">刷新</button></div>
+  </div></header>
+  <main class="workspace">
+    <div class="title-row"><h1>工作台</h1><span id="synced" class="muted"></span></div>
+    <dl class="metrics panel" aria-label="运行总览">
+      <div><dt>运行中</dt><dd id="running">—</dd></div>
+      <div><dt>排队中</dt><dd id="queued">—</dd></div>
+      <div><dt>待你决定</dt><dd id="waiting">—</dd></div>
+      <div><dt>今日结束轮次</dt><dd id="done" class="positive">—</dd></div>
+    </dl>
+    <p id="connection-error" class="message" role="alert" hidden></p>
+    <section class="panel matters" id="matters" aria-labelledby="matters-title" hidden>
+      <div class="panel-header"><h2 id="matters-title">事项进展</h2><span class="muted">轮次结束不代表问题解决</span></div>
+      <div id="matter-list"></div>
+    </section>
+    <section class="panel connections" aria-labelledby="connections-title">
+      <div class="panel-header"><h2 id="connections-title">连接与流量</h2><span class="muted">设置保存在调度层</span></div>
+      <p class="connection-help muted">停用后停止接新活，运行中的任务继续收尾。消息源的停用／限流事件保留记录，不自动补跑；通知暂存，恢复后继续发送。额度留空表示不限。</p>
+      <label class="connection-filter">查看 <select id="connection-kind"><option value="source">消息源</option><option value="agent">Agent</option><option value="channel">通知渠道</option><option value="global">全局与共享额度</option></select></label>
+      <div id="connection-list"></div>
+      <p id="control-status" class="control-status" role="status" hidden></p>
+    </section>
+    <section class="panel dispatch" aria-labelledby="dispatch-title">
+      <div><h2 id="dispatch-title">派任务</h2><p class="muted">从已配置的派单规则中选择接单 Agent</p></div>
+      <div class="dispatch-actions"><button type="button" id="new-task" class="primary" disabled>新建任务</button></div>
+      <p id="dispatch-status" role="status" hidden></p>
+    </section>
+    <section class="panel topology" aria-labelledby="topology-title">
+      <div class="panel-header">
+        <h2 id="topology-title">流水线流向透视</h2>
+        <span class="muted">[事件源] ➔ [起草/执行规则] ➔ (交接事件) ➔ [复核规则] ➔ [通道通知]</span>
+      </div>
+      <div id="topology-container" class="topology-container"></div>
+    </section>
+    <div class="columns">
+      <div class="primary-column">
+      <section class="panel history" aria-labelledby="history-title">
+        <div class="panel-header">
+          <h2 id="history-title">运行记录</h2>
+          <div class="filters">
+            <label class="search"><span aria-hidden="true">⌕</span><input id="search" type="search" placeholder="筛选任务" aria-label="筛选任务"></label>
+            <select id="filter" aria-label="按运行状态筛选"><option value="all">全部状态</option><option value="running">运行中</option><option value="queued">排队中</option><option value="done">已完成</option><option value="issue">失败或停止</option></select>
+          </div>
+        </div>
+        <div id="run-list" class="run-list"><p class="empty">正在读取运行记录…</p></div>
+        <div class="pager" id="pager" hidden><span id="page-info" class="muted"></span><div><button type="button" id="previous">上一页</button><button type="button" id="next">下一页</button></div></div>
+      </section>
+      <section class="panel rules" aria-labelledby="rules-title">
+        <div class="panel-header"><h2 id="rules-title">任务规则</h2><button type="button" id="toggle-rules" class="quiet" hidden>查看全部规则</button></div>
+        <div id="rule-list"></div>
+      </section>
+      </div>
+      <div class="secondary-column">
+      <section class="panel detail" id="detail" aria-label="运行详情"><p class="empty">选择一轮查看结果</p></section>
+      <section class="panel agents" aria-labelledby="agents-title"><div class="panel-header"><h2 id="agents-title">接单 Agent</h2></div><div id="agent-list"></div></section>
+      <section class="panel decisions" aria-labelledby="decisions-title" id="decisions" hidden><div class="panel-header"><h2 id="decisions-title">待你决定</h2></div><div id="decision-list"></div></section>
+      </div>
+    </div>
+  </main>
+  <dialog id="task-dialog" aria-labelledby="task-title">
+    <form id="task-form">
+      <h2 id="task-title">新建任务</h2>
+      <label for="task-agent">接单 Agent</label>
+      <select id="task-agent" name="agent"></select>
+      <label for="task-name">任务名称</label>
+      <input id="task-name" name="title" required maxlength="80" placeholder="例如：检查发布说明">
+      <label for="task-prompt">任务内容</label>
+      <textarea id="task-prompt" name="prompt" required maxlength="4000" rows="6" placeholder="写明要做什么，以及你希望收到什么结果"></textarea>
+      <p class="muted">任务使用所选 Agent 的现有工作目录和权限。</p>
+      <p id="task-error" role="alert" hidden></p>
+      <div class="dialog-actions"><button type="button" id="close-task">取消</button><button type="submit" id="submit-task" class="primary">派出任务</button></div>
+    </form>
+  </dialog>
+</body>
+</html>

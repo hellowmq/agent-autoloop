@@ -61,8 +61,8 @@ const MAX_HOPS = 8;
 /** Failures in a row after which a run stops being retried: each try spends the owner's real tokens. */
 const MAX_ATTEMPTS = 3;
 const LOOP_FAILURES = `连续 ${MAX_ATTEMPTS} 次没跑成，不再自动重试`;
-const LOOP_STARTS = 10;
-const LOOP_MS = 60 * MINUTE;
+export const LOOP_STARTS = 10;
+export const LOOP_MS = 60 * MINUTE;
 const LOOP_BUDGET = "任务累计预算已用完，不再自动续跑";
 const LOOP_STALLED = "没有新的证据或进展，已停止自动续跑";
 const NOT_TRYING = { tries: 0, first_try_at: null, not_before: null };

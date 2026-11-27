@@ -16,9 +16,11 @@ Most of us use command-line agents like Claude Code or Codex by babysitting a te
 
 - **One machine, one install command.** Runs on Windows, macOS, or Linux. No cloud server or inbound ports required.
 - **Connect a new agent in one line.** No SDK, no agent source code to fork. Any CLI tool that takes a prompt and prints a final reply can plug in.
-- **No web dashboard.** Cards reach you on Feishu, DingTalk, WeCom, Slack, Discord, or desktop notifications when you are needed. Everything else is one command away.
+- **Cards reach you when a decision is needed.** Connect Feishu, DingTalk, WeCom, Slack, Discord, or desktop notifications. This fork also includes a separate local workbench.
 
 ## Get started
+
+To use the enhanced fork, follow the [fork installation and update instructions](README.md#安装和更新增强版). Once the hub is running, start `agent-autoloop workbench` and open [the local workbench](http://127.0.0.1:3351/). Stopped tasks show their reason, remaining budget, and resume condition. The official install commands below track upstream releases.
 
 Works on Windows, macOS, and Linux. You need Node 24 or newer, Git, and a command-line agent already signed in; macOS/Linux also use curl. No GitHub account required. You can hand the [installation guide](INSTALL.md) to your agent.
 

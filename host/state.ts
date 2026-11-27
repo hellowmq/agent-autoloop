@@ -2,17 +2,18 @@
 // is decided by it, so it's no part of the kernel.
 import type { SQLInputValue } from "node:sqlite";
 import { describeCron, dayStart, nextRun, parseCron } from "../kernel/cron.ts";
+import { LOOP_MS, LOOP_STARTS } from "../kernel/decide.ts";
 import { SEEN_EVERY } from "../kernel/due.ts";
-import { iso, type Row } from "../kernel/evolve.ts";
+import { iso, type Row, type View } from "../kernel/evolve.ts";
 import type { cardView } from "../kernel/query.ts";
-import { cronOf, eventRule, SCHEDULE, type Rules } from "../kernel/rules.ts";
+import { cronOf, eventRule, ruleOf, SCHEDULE, type Rules } from "../kernel/rules.ts";
 
 /** The columns of the read-only SQL views over the projections, which the queries here read. */
 const VIEWS = {
   events: "id source key type subject summary detail link routed paused received_at",
   runs:
     "id rule agent grp lane state attempts not_before claim last_result cancel_at resume session link created_at " +
-    "claimed_at seen_at finished_at manual blocked summary error usage",
+    "claimed_at seen_at finished_at manual blocked loop_root summary error usage",
   run_events: "run_id event_id",
   cards:
     "id key kind title text options recommend about state fyi quiet choice answer by result rule lane grp source " +
@@ -70,7 +71,25 @@ type Reads = {
   all: <T>(sql: string, params?: SQLInputValue[]) => T[];
   view: (card: Row) => ReturnType<typeof cardView>;
   unrouted: () => Row[];
+  projection: Pick<View, "get">;
 };
+
+function autoStopOf(projection: Reads["projection"], rules: Rules, root: number | null) {
+  if (root === null) return;
+  const loop = projection.get("loops", root);
+  if (!loop?.halt) return;
+  const remainingStarts = Math.max(0, LOOP_STARTS - loop.starts);
+  const remainingMs = Math.max(0, LOOP_MS - loop.ms);
+  const rule = ruleOf(rules, projection.get("runs", root)!.rule);
+  const resumeCondition = !rule
+    ? "先恢复原规则，再由本人确认后安排新的运行。"
+    : !eventRule(rule)
+      ? "由本人确认后手动运行原规则，成功后恢复后续定时。"
+      : remainingStarts === 0 || remainingMs === 0
+        ? "本任务链预算已用完。由本人确认后可手动安排新的一轮。"
+        : "提交内容有变化的新证据，或由本人确认后手动安排。";
+  return { reason: loop.halt as string, remainingStarts, remainingMs, resumeCondition };
+}
 
 const sum = (counted: Row[], field: string): number => counted.reduce((total, row) => total + row[field], 0);
 
@@ -123,7 +142,12 @@ export function skippedOf(all: Reads["all"], rule: string, since: string, everyt
   return { count, events: events.map(skippedView) };
 }
 
-export function stateOf(now: number, before: number | undefined, rules: Rules, { all, view, unrouted }: Reads) {
+export function stateOf(
+  now: number,
+  before: number | undefined,
+  rules: Rules,
+  { all, view, unrouted, projection }: Reads,
+) {
   const seen = new Map(
     all<Row>("SELECT kind, name, seen_at FROM seen").map((row) => [`${row.kind}:${row.name}`, row.seen_at as string]),
   );
@@ -221,6 +245,7 @@ export function stateOf(now: number, before: number | undefined, rules: Rules, {
       stopping: run.cancel_at !== null,
       manual: Boolean(run.manual),
       events: all<Row>(EVENTS_OF_RUN, [run.id]),
+      autoStop: autoStopOf(projection, rules, run.loop_root),
     })),
     hasMore,
     nextBefore: hasMore ? page[PAGE - 1].id : null,
